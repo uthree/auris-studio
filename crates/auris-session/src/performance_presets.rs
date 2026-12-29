@@ -333,9 +333,7 @@ pub fn stage_suits(family: PresetFamily, stage: ResetStage) -> bool {
     match stage {
         S::Swing | S::Expression | S::Dynamics => true,
         // A one-shot drum ignores its note-off and has no melodic line to interpret.
-        S::Gate | S::Interpretation => family != F::Drums,
-        // Held releases are a damper pedal's.
-        S::Pedal => family == F::Keys,
+        S::Gate | S::Legato | S::Interpretation => family != F::Drums,
         // A spread chord: a strummed guitar, a rolled piano chord, a harp-like string chord.
         S::Strum => matches!(family, F::Keys | F::Guitar | F::Strings),
         // Ghost notes and brushes: keys, guitar, bass, and snare ghosts on drums.
@@ -516,16 +514,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_keyboard_is_not_offered_bends_and_a_guitar_is_not_offered_a_damper() {
+    fn a_keyboard_is_not_offered_bends_and_drums_are_not_offered_legato() {
         assert!(!stage_suits(PresetFamily::Keys, ResetStage::Pitch));
-        assert!(stage_suits(PresetFamily::Keys, ResetStage::Pedal));
-        assert!(!stage_suits(PresetFamily::Guitar, ResetStage::Pedal));
+        assert!(stage_suits(PresetFamily::Keys, ResetStage::Legato));
+        assert!(stage_suits(PresetFamily::Guitar, ResetStage::Legato));
+        assert!(!stage_suits(PresetFamily::Drums, ResetStage::Legato));
         assert!(stage_suits(PresetFamily::Guitar, ResetStage::Strum));
         assert!(!stage_suits(PresetFamily::Drums, ResetStage::Gate));
         assert!(stage_suits(PresetFamily::Drums, ResetStage::Ghost));
         // An instrument nothing is known about is offered everything.
         for family in [PresetFamily::Synth, PresetFamily::Other] {
-            assert!(stage_suits(family, ResetStage::Pedal));
+            assert!(stage_suits(family, ResetStage::Legato));
             assert!(stage_suits(family, ResetStage::Pitch));
         }
         // The feel every part shares is offered everywhere.

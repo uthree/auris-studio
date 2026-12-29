@@ -18,7 +18,7 @@ fn after_scopes(stage: &NoteTransform) -> bool {
     matches!(
         stage,
         NoteTransform::Expression { .. }
-            | NoteTransform::Pedal { .. }
+            | NoteTransform::Legato { .. }
             | NoteTransform::Pitch { .. }
     )
 }

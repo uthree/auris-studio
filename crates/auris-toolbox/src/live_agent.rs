@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(settings["swing_percent"]["maximum"], 75);
         assert_eq!(settings["reset"]["maxItems"], 12);
         assert_eq!(settings["voicing"]["maximum"], 1);
-        assert_eq!(settings["pedal"]["maximum"], 1);
+        assert_eq!(settings["legato"]["maximum"], 1);
         assert_eq!(schema["properties"]["edits"]["maxItems"], 64);
         assert!(schema["properties"].get("preset").is_some());
         let parsed = command(
@@ -668,7 +668,7 @@ mod tests {
         assert!(matches!(parsed, Command::SetPerformance { .. }));
         let batch = command(
             "set_performance",
-            &serde_json::json!({"edits":[{"track":1,"preset":"piano_pop_comp","settings":{"pedal":0.4}}]}),
+            &serde_json::json!({"edits":[{"track":1,"preset":"piano_pop_comp","settings":{"legato":0.4}}]}),
         )
         .unwrap()
         .unwrap();

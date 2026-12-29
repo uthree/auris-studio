@@ -345,6 +345,11 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 48 adds altered, extended, omitted-tone, quartal, and polychord notation to stored
+    /// harmony, and fixes secondary-dominant slash basses and bare thirteenth numeral extensions.
+    /// Version 47 replaces the harmonic `Pedal` performance stage with `Legato` (note-length
+    /// extension without generating CC64); an older build cannot deserialise
+    /// [`NoteTransform::Legato`].
     /// Version 46 adds the `Harmonize`, `Arpeggiate`, and `NoteRepeat` performance stages;
     /// an older build cannot deserialise those [`NoteTransform`] variants.
     /// Version 45 adds the clips a generated part makes room for, the figure it plays, and
@@ -379,10 +384,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    /// Version 47 adds altered, extended, omitted-tone, quartal, and polychord notation to stored
-    /// harmony, and fixes secondary-dominant slash basses and bare thirteenth numeral extensions.
-    /// Version 46
-    pub const FORMAT_VERSION: u32 = 47;
+    pub const FORMAT_VERSION: u32 = 48;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

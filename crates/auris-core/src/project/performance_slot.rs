@@ -87,8 +87,8 @@ pub enum PerformanceKind {
     Swing,
     /// Note length shortening.
     Gate,
-    /// Harmonic sustain pedal and CC64 generation.
-    Pedal,
+    /// Note length extension toward the next onset.
+    Legato,
     /// Timing/velocity wander, phrase swell, accent, push/lay-back and ensemble motion.
     Expression,
     /// Deterministic melodic contour, chord voicing, register balance and contextual articulation.
@@ -122,7 +122,7 @@ impl PerformanceKind {
         Self::Arpeggiate,
         Self::NoteRepeat,
         Self::Expression,
-        Self::Pedal,
+        Self::Legato,
         Self::Pitch,
     ];
 
@@ -131,7 +131,7 @@ impl PerformanceKind {
         match self {
             Self::Swing => "swing",
             Self::Gate => "gate",
-            Self::Pedal => "pedal",
+            Self::Legato => "legato",
             Self::Expression => "expression",
             Self::Interpretation => "interpretation",
             Self::Dynamics => "dynamics",
@@ -149,7 +149,7 @@ impl PerformanceKind {
         match transform {
             NoteTransform::Swing { .. } => Some(Self::Swing),
             NoteTransform::Gate { .. } => Some(Self::Gate),
-            NoteTransform::Pedal { .. } => Some(Self::Pedal),
+            NoteTransform::Legato { .. } => Some(Self::Legato),
             NoteTransform::Expression { .. } => Some(Self::Expression),
             NoteTransform::Interpretation { .. } => Some(Self::Interpretation),
             NoteTransform::Dynamics { .. } => Some(Self::Dynamics),
@@ -171,7 +171,7 @@ impl PerformanceKind {
                 subdivision: Subdivision::Eighth,
             },
             Self::Gate => NoteTransform::Gate { amount: 0.75 },
-            Self::Pedal => NoteTransform::Pedal { amount: 0.7 },
+            Self::Legato => NoteTransform::Legato { amount: 1.0 },
             Self::Expression => NoteTransform::Expression {
                 settings: Expression {
                     timing: 0.25,
@@ -228,8 +228,8 @@ impl PerformanceKind {
             Self::Gate => {
                 "Shortens every note proportionally to make playing tighter or more staccato."
             }
-            Self::Pedal => {
-                "Sustains notes across each harmony and lifts the damper pedal (CC64) when the harmony changes."
+            Self::Legato => {
+                "Extends each note toward the next onset, filling gaps and rests without shortening already overlapping notes."
             }
             Self::Expression => {
                 "Adds human timing and velocity wander, phrase swell, beat accents, push/lay-back, and ensemble sync."
@@ -278,9 +278,9 @@ impl PerformanceKind {
                     .with_unit(ParamUnit::Percent)
                     .with_description("Fraction of each note's written length that is held. Lower values produce shorter, more detached notes."),
             ],
-            Self::Pedal => vec![
-                ParamDescriptor::percent(0, "amount", "Pedal", 0.7)
-                    .with_description("How far releases are carried toward the next harmony change, alongside sustain pedal (CC64) messages."),
+            Self::Legato => vec![
+                ParamDescriptor::percent(0, "amount", "Legato", 1.0)
+                    .with_description("Fraction of the gap to the next note onset that is filled. 100% connects notes seamlessly."),
             ],
             Self::Expression => vec![
                 ParamDescriptor::percent(0, "timing", "Timing", 0.25)
@@ -580,7 +580,7 @@ fn transform_param_value(transform: &NoteTransform, param: ParamId) -> f32 {
         ) => 1.0,
         (NoteTransform::Swing { .. }, 1) => 0.0,
         (NoteTransform::Gate { amount }, 0) => *amount,
-        (NoteTransform::Pedal { amount }, 0) => *amount,
+        (NoteTransform::Legato { amount }, 0) => *amount,
         (NoteTransform::Expression { settings }, 0) => settings.timing,
         (NoteTransform::Expression { settings }, 1) => settings.velocity,
         (NoteTransform::Expression { settings }, 2) => settings.swell,
@@ -722,7 +722,7 @@ fn set_transform_param(transform: &mut NoteTransform, param: ParamId, value: f32
             };
         }
         (NoteTransform::Gate { amount }, 0) => *amount = value,
-        (NoteTransform::Pedal { amount }, 0) => *amount = value,
+        (NoteTransform::Legato { amount }, 0) => *amount = value,
         (NoteTransform::Expression { settings }, 0) => settings.timing = value,
         (NoteTransform::Expression { settings }, 1) => settings.velocity = value,
         (NoteTransform::Expression { settings }, 2) => settings.swell = value,

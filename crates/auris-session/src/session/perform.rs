@@ -728,7 +728,7 @@ mod tests {
             .set_clip_transforms(
                 clip,
                 vec![
-                    NoteTransform::Pedal { amount: 1.0 },
+                    NoteTransform::Legato { amount: 1.0 },
                     NoteTransform::Pitch {
                         settings: auris_core::PitchPerformance {
                             brightness: 0.8,
@@ -738,10 +738,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        let curves = [
-            auris_core::project::ClipCurve::SUSTAIN,
-            auris_core::project::ClipCurve::BRIGHTNESS,
-        ];
+        let curves = [auris_core::project::ClipCurve::BRIGHTNESS];
         let heard: Vec<_> = curves
             .iter()
             .map(|which| {

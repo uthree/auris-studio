@@ -50,12 +50,12 @@ pub enum NoteTransform {
         /// A note never shrinks below one tick.
         amount: f32,
     },
-    /// Pedals through each harmony and changes the pedal where the harmony changes.
+    /// Extends each note's release toward the next note onset, filling gaps and rests.
     ///
-    /// Also writes controller 64 alongside the lengthened notes so instruments with dampers
-    /// hear sympathetic resonance.
-    Pedal {
-        /// How far towards the next change each release is carried, from 0 (off) to 1 (full).
+    /// Does not shorten notes that already reach or overlap the next onset, and never generates
+    /// sustain pedal (CC64) messages.
+    Legato {
+        /// Fraction of the gap to the next note onset to fill, from 0 (off) to 1 (full legato).
         amount: f32,
     },
     /// Independent timing/velocity wander, phrase dynamics, ensemble motion and push/lay-back.
@@ -127,7 +127,7 @@ pub enum StrokeDirection {
 
 /// Performs one note through local transforms in a stack (`Swing`, `Gate`, and `ForDrumVoice`).
 ///
-/// Phrase-level stages (`Expression`, `Interpretation`, `Strum`, `Ghost`, `Pedal`, `Pitch`)
+/// Phrase-level stages (`Expression`, `Interpretation`, `Strum`, `Ghost`, `Legato`, `Pitch`)
 /// require [`super::performed_notes`].
 pub fn performed(mut note: Note, transforms: &[NoteTransform], _pass: u64, _bpm: f64) -> Note {
     for transform in transforms {
@@ -141,7 +141,7 @@ pub fn performed(mut note: Note, transforms: &[NoteTransform], _pass: u64, _bpm:
             | NoteTransform::Harmonize { .. }
             | NoteTransform::Arpeggiate { .. }
             | NoteTransform::NoteRepeat { .. }
-            | NoteTransform::Pedal { .. } => note,
+            | NoteTransform::Legato { .. } => note,
             NoteTransform::ForDrumVoice { voice, transforms } => {
                 if note.drum_voice == *voice {
                     performed(note, transforms, _pass, _bpm)
@@ -181,7 +181,7 @@ pub fn migrate_transforms_json(transforms: &mut Vec<serde_json::Value>) -> i32 {
             .unwrap_or("")
             .to_owned();
         match kind.as_str() {
-            "swing" | "gate" | "pedal" | "strum" | "ghost" | "harmonize" | "arpeggiate"
+            "swing" | "gate" | "legato" | "strum" | "ghost" | "harmonize" | "arpeggiate"
             | "note_repeat" | "pitch" => {
                 out.push(stage);
             }
@@ -304,16 +304,6 @@ pub fn migrate_transforms_json(transforms: &mut Vec<serde_json::Value>) -> i32 {
                     }));
                 }
             }
-            "sustain" => {
-                let ticks = stage.get("ticks").and_then(Value::as_i64).unwrap_or(0);
-                if ticks > 0 {
-                    let amount = (ticks as f64 / (2 * TICKS_PER_QUARTER) as f64).clamp(0.15, 1.0);
-                    out.push(json!({
-                        "kind": "pedal",
-                        "amount": amount
-                    }));
-                }
-            }
             "contour" | "voicing" | "articulate" => {
                 let amount = stage.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
                 if amount > 0.0 {
@@ -345,7 +335,7 @@ pub fn migrate_transforms_json(transforms: &mut Vec<serde_json::Value>) -> i32 {
                 out.push(stage);
             }
             // Removed legacy variants with no direct replacement: drop safely.
-            "octaves" | "slide" | "mute" | "groove" => {}
+            "octaves" | "slide" | "mute" | "groove" | "sustain" | "pedal" => {}
             _ => {
                 out.push(stage);
             }
@@ -677,6 +667,7 @@ mod tests {
                 {"kind":"brush","amount":0.5},
                 {"kind":"stroke","spread_ms":12.0,"direction":"low_to_high"},
                 {"kind":"sustain","ticks":960},
+                {"kind":"pedal","amount":0.8},
                 {"kind":"contour","amount":0.5},
                 {"kind":"voicing","amount":0.6},
                 {"kind":"articulate","amount":0.7},
@@ -691,7 +682,7 @@ mod tests {
         assert_eq!(transpose, 12);
         let parsed: Vec<NoteTransform> =
             serde_json::from_value(serde_json::Value::Array(raw)).unwrap();
-        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed.len(), 4);
         assert!(matches!(
             &parsed[0],
             NoteTransform::Expression { settings }
@@ -699,11 +690,8 @@ mod tests {
         ));
         assert!(matches!(&parsed[1], NoteTransform::Ghost { .. }));
         assert!(matches!(&parsed[2], NoteTransform::Strum { .. }));
-        assert!(
-            matches!(&parsed[3], NoteTransform::Pedal { amount } if (*amount - 0.5).abs() < 1e-5)
-        );
         assert!(matches!(
-            &parsed[4],
+            &parsed[3],
             NoteTransform::Interpretation { settings }
                 if (settings.contour - 0.5).abs() < 1e-5
                     && (settings.voicing - 0.6).abs() < 1e-5
