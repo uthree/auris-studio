@@ -59,39 +59,46 @@ impl Form {
                         cx.notify();
                     },
                 )),
-            )
-            .child(
-                Path::new(&f.folder)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
             );
-        let inputs: [(Key, &str, Input); 7] = [
-            (Key::VoiceSetupPhonemes, &f.phonemes, |f| &mut f.phonemes),
-            (Key::VoiceSetupAcoustic, &f.acoustic, |f| &mut f.acoustic),
-            (Key::VoiceSetupVocoder, &f.vocoder, |f| &mut f.vocoder),
-            (Key::VoiceSetupSampleRate, &f.sample_rate, |f| {
-                &mut f.sample_rate
-            }),
-            (Key::VoiceSetupHopSize, &f.hop, |f| &mut f.hop),
-            (Key::VoiceSetupMelBins, &f.mel_bins, |f| &mut f.mel_bins),
-            (Key::VoiceSetupMelBase, &f.mel_base, |f| &mut f.mel_base),
+        let inputs: [(&str, Option<Input>); 8] = [
+            (&f.folder, None),
+            (&f.phonemes, Some(|f| &mut f.phonemes)),
+            (&f.acoustic, Some(|f| &mut f.acoustic)),
+            (&f.vocoder, Some(|f| &mut f.vocoder)),
+            (&f.sample_rate, Some(|f| &mut f.sample_rate)),
+            (&f.hop, Some(|f| &mut f.hop)),
+            (&f.mel_bins, Some(|f| &mut f.mel_bins)),
+            (&f.mel_base, Some(|f| &mut f.mel_base)),
         ];
-        for (index, (label, value, field)) in inputs.into_iter().enumerate() {
-            pane = pane.child(
+        pane = pane.children(diffsinger_form::setup_rows(
+            inputs,
+            |key| {
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(key.get(lang))
+                    .into_any_element()
+            },
+            |(value, field), label| {
+                let Some(field) = field else {
+                    let name = Path::new(value)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    return div()
+                        .child(format!("{} · {name}", label.get(lang)))
+                        .into_any_element();
+                };
                 button(
-                    ("diff-input", index),
+                    ("diff-input", label as usize),
                     format!("{} · {value}", label.get(lang)),
                 )
                 .h_auto()
                 .min_h(px(44.))
                 .py_1()
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.edit_diff_field(label, field, cx)),
-                ),
-            );
-        }
+                .on_click(cx.listener(move |view, _, _, cx| view.edit_diff_field(label, field, cx)))
+                .into_any_element()
+            },
+        ));
         pane.child(
             div()
                 .flex()
