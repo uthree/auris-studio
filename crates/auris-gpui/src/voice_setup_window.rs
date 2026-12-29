@@ -851,31 +851,19 @@ impl VoiceSetupWindow {
         let speakers = singer_labels::leap_speakers(&manifest.speakers, self.language);
         let gap = theme.atelier.spacing.xxs;
         view.child(group_title(self.t(Key::VoiceSetupModel), &theme))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupModelFormat), &theme))
-                    .child(variants),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupHopSize), &theme))
-                    .child(hops),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupSpeakers), &theme))
-                    .child(div().min_w_0().child(speakers))
-                    .child(note(self.t(Key::VoiceSetupLeapSpeakerNote), &theme)),
-            )
+            .children(singer_labels::leap_fields(
+                |key| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .child(field_label(self.t(key), &theme))
+                },
+                variants,
+                hops,
+                speakers,
+                note(self.t(Key::VoiceSetupLeapSpeakerNote), &theme),
+            ))
             .into_any_element()
     }
 

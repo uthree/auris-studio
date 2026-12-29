@@ -158,58 +158,60 @@ impl Form {
             }
         }
         let speakers = singer_labels::leap_speakers(&m.speakers, lang);
-        pane.child(
-            div().flex().flex_wrap().gap(px(6.)).children(
-                singer_labels::LEAP_VARIANTS
-                    .into_iter()
-                    .map(|(variant, label)| {
-                        button(("leap-variant", variant as usize), label.get(lang))
-                            .when(m.variant == variant, |b| {
-                                b.bg(gpui::rgb(palette().selected))
-                            })
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.change_leap(cx, |setup| {
-                                    singer_labels::select_variant(&mut setup.manifest, variant);
-                                })
-                            }))
-                    }),
-            ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(Key::VoiceSetupHopSize.get(lang))
-                .children(
-                    singer_labels::LEAP_HOPS
-                        .into_iter()
-                        .filter(|hop| singer_labels::supports_hop(m.variant, *hop))
-                        .map(|hop| {
-                            button(("leap-hop", hop as usize), hop.to_string())
-                                .when(m.hop_size == hop, |b| b.bg(gpui::rgb(palette().selected)))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.change_leap(cx, |setup| setup.manifest.hop_size = hop)
-                                }))
-                        }),
-                ),
-        )
-        .child(format!(
-            "{} · {speakers}",
-            Key::VoiceSetupSpeakers.get(lang)
-        ))
-        .child(Key::VoiceSetupLeapSpeakerNote.get(lang))
-        .children(self.status.clone())
-        .child(
-            button("leap-test", Key::VoiceSetupTestSynthesis.get(lang))
+        let choices = || div().flex().flex_wrap().items_center().gap(px(6.));
+        let variants = choices().children(singer_labels::LEAP_VARIANTS.into_iter().map(
+            |(variant, label)| {
+                button(("leap-variant", variant as usize), label.get(lang))
+                    .h_auto()
+                    .min_h(px(44.))
+                    .when(m.variant == variant, |b| {
+                        b.bg(gpui::rgb(palette().selected))
+                    })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.change_leap(cx, |setup| {
+                            singer_labels::select_variant(&mut setup.manifest, variant)
+                        })
+                    }))
+            },
+        ));
+        let hops = choices().children(singer_labels::LEAP_HOPS.into_iter().map(|hop| {
+            let choice = button(("leap-hop", hop as usize), hop.to_string())
+                .h_auto()
                 .min_h(px(44.))
-                .on_click(cx.listener(|v, _, _, cx| v.run_leap_setup(false, cx))),
-        )
-        .child(
-            button("leap-register", Key::VoiceSetupRegisterVoice.get(lang))
-                .min_h(px(44.))
-                .on_click(cx.listener(|v, _, _, cx| v.run_leap_setup(true, cx))),
-        )
+                .when(m.hop_size == hop, |b| b.bg(gpui::rgb(palette().selected)));
+            if !singer_labels::supports_hop(m.variant, hop) {
+                return choice.opacity(0.5);
+            }
+            choice.on_click(cx.listener(move |v, _, _, cx| {
+                v.change_leap(cx, |setup| setup.manifest.hop_size = hop)
+            }))
+        }));
+        pane.child(Key::VoiceSetupModel.get(lang))
+            .children(singer_labels::leap_fields(
+                |key| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .child(key.get(lang))
+                },
+                variants,
+                hops,
+                speakers,
+                Key::VoiceSetupLeapSpeakerNote.get(lang),
+            ))
+            .children(self.status.clone())
+            .child(
+                button("leap-test", Key::VoiceSetupTestSynthesis.get(lang))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(|v, _, _, cx| v.run_leap_setup(false, cx))),
+            )
+            .child(
+                button("leap-register", Key::VoiceSetupRegisterVoice.get(lang))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(|v, _, _, cx| v.run_leap_setup(true, cx))),
+            )
     }
 }
 
