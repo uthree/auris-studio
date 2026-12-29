@@ -2214,7 +2214,7 @@ impl PianoRoll {
                 |v, cx| v.settings_setup(false, cx),
             ));
         #[cfg(target_os = "android")]
-        let content = self.model_controls(content, cx);
+        let content = self.model_controls(content, access, cx);
         content
     }
 }
