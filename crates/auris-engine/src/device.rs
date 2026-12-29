@@ -906,6 +906,7 @@ pub(crate) struct AudioEngine {
     /// Counts device callbacks, so the other side can tell a stream that runs from one that
     /// merely exists.
     callbacks: Arc<AtomicU64>,
+    output_gain: f32,
     scratch: AudioBuffer,
     sample_rate: f64,
     channels: usize,
@@ -1018,6 +1019,7 @@ impl AudioEngine {
             latency_stale,
             clock: Arc::default(),
             callbacks: Arc::default(),
+            output_gain: 1.0,
             scratch,
             sample_rate,
             channels: channels.max(1),
@@ -1133,7 +1135,20 @@ impl AudioEngine {
             }
             let start = written * self.channels;
             let end = start + count * self.channels;
-            interleave(&self.scratch, &mut data[start..end], self.channels);
+            let output = &mut data[start..end];
+            let ducked = cfg!(target_os = "android") && OUTPUT_DUCKED.load(Ordering::Relaxed);
+            if cfg!(target_os = "android") && (ducked || self.output_gain != 1.0) {
+                interleave_ducked(
+                    &self.scratch,
+                    output,
+                    self.channels,
+                    &mut self.output_gain,
+                    ducked,
+                    self.sample_rate,
+                );
+            } else {
+                interleave(&self.scratch, output, self.channels);
+            }
             if previewing {
                 self.meters.clear_tracks_from(0);
                 if let Some(graph) = &self.graph {
@@ -1605,9 +1620,63 @@ where
     }
 }
 
+// Audio focus belongs to the Android application, including previews and replacement streams.
+static OUTPUT_DUCKED: AtomicBool = AtomicBool::new(false);
+
+/// Attenuate Android device playback only, leaving the mix, meters and exports unchanged.
+#[cfg(target_os = "android")]
+pub fn set_android_output_ducked(ducked: bool) {
+    OUTPUT_DUCKED.store(ducked, Ordering::Relaxed);
+}
+
+// Ramp over 20 ms, advancing once per frame even across short callbacks.
+fn interleave_ducked<T: Sample + FromSample<f32>>(
+    source: &AudioBuffer,
+    data: &mut [T],
+    channels: usize,
+    gain: &mut f32,
+    ducked: bool,
+    rate: f64,
+) {
+    const LOW: f32 = 0.2;
+    let step = (1.0 - LOW) / (rate as f32 * 0.020).max(1.0);
+    for (frame, slot) in data.chunks_mut(channels).enumerate() {
+        *gain = if ducked {
+            (*gain - step).max(LOW)
+        } else {
+            (*gain + step).min(1.0)
+        };
+        for (channel, sample) in slot.iter_mut().enumerate() {
+            *sample = T::from_sample(source.sample(channel, frame) * *gain);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_duck_ramps_across_blocks_without_changing_the_mix() {
+        let source =
+            AudioBuffer::from_planar(vec![vec![1.; 600], vec![-0.5; 600]], 48000.).unwrap();
+        let mut out = [0.0_f32; 1200];
+        let mut gain = 1.0;
+        for (ducked, expected) in [(true, 0.5), (true, 0.2), (false, 0.7), (false, 1.0)] {
+            let previous = gain;
+            interleave_ducked(&source, &mut out, 2, &mut gain, ducked, 48000.);
+            assert!((out[0] - previous).abs() < 0.001);
+            assert!((gain - expected).abs() < 0.0001);
+            assert!(
+                out.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|frame| frame[1] == -0.5 * frame[0])
+            );
+        }
+        assert_eq!(gain, 1.0);
+        assert_eq!(source.sample(0, 0), 1.0);
+    }
 
     #[test]
     fn the_default_output_is_found_among_the_devices() {
