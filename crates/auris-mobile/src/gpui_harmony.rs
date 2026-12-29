@@ -285,7 +285,8 @@ pub(super) fn harmony_lanes(
     let key_lane = div()
         .relative()
         .flex_1()
-        .h(px(24.))
+        .min_h(px(24.))
+        .h(crate::gpui::rems(24. / 16.))
         .bg(rgb(palette().background))
         .children(keys.iter().enumerate().map(|(index, &(starts, at, key))| {
             let ends = keys.get(index + 1).map_or(to, |&(tick, _, _)| tick);
@@ -304,7 +305,8 @@ pub(super) fn harmony_lanes(
         .id("harmony-chord-lane")
         .relative()
         .flex_1()
-        .h(px(27.))
+        .min_h(px(27.))
+        .h(crate::gpui::rems(27. / 16.))
         .bg(rgb(palette().surface))
         .children(
             harmony
@@ -363,9 +365,10 @@ pub(super) fn harmony_lanes(
         div()
             .w(key_width)
             .flex_shrink_0()
-            .text_size(px(12.))
-            .pt(px(4.))
-            .child(text)
+            .text_size(crate::gpui::rems(0.75))
+            .flex()
+            .items_center()
+            .child(div().min_w_0().truncate().child(text))
     };
     div()
         .flex()
@@ -418,7 +421,7 @@ fn lane_block(from: f32, to: f32, name: String, color: u32) -> Div {
         .bg(rgb(color))
         .flex()
         .items_center()
-        .text_size(px(12.))
+        .text_size(crate::gpui::rems(0.75))
         .child(div().min_w_0().truncate().px(px(5.)).child(name))
 }
 
