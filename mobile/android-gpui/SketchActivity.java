@@ -1597,6 +1597,39 @@ public final class SketchActivity extends NativeActivity {
                 briefResult = null;
                 finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
             });
+            if (!search) {
+                // Offer the same actions while accessibility focus stays in the editor.
+                // The APK packager links resources without generating a Java R class.
+                int submitId = getResources().getIdentifier("composer_submit", "id", getPackageName());
+                int draftId = getResources().getIdentifier("composer_keep_draft", "id", getPackageName());
+                input.setAccessibilityDelegate(new android.view.View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(android.view.View host,
+                            android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        if (composer != bar || !bar.isShowing()) return;
+                        String draft = labels.active.optString("keepDraft");
+                        if (draftId != 0 && !draft.isEmpty()) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(draftId, draft));
+                        }
+                        if (submitId != 0 && send.isEnabled() && send.length() > 0) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(submitId, send.getText()));
+                        }
+                    }
+
+                    @Override public boolean performAccessibilityAction(android.view.View host,
+                            int action, Bundle args) {
+                        if (action != 0 && (action == submitId || action == draftId)) {
+                            if (composer != bar || !bar.isShowing()) return false;
+                            if (action == submitId) return send.isEnabled() && send.performClick();
+                            bar.dismiss();
+                            return true;
+                        }
+                        return super.performAccessibilityAction(host, action, args);
+                    }
+                });
+            }
             bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
             input.requestFocus();
             input.post(() -> {

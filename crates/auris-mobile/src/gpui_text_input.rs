@@ -193,6 +193,7 @@ fn composer_labels(
             serde_json::json!({
                 "hint": hint.get(lang),
                 "action": action.get(lang),
+                "keepDraft": Key::MobileComposerKeepDraft.get(lang),
                 "suggest": suggest.map_or("", |key| key.get(lang)),
                 "confirm": Key::MobileBriefConfirm.get(lang),
                 "descriptions": commands.iter().map(|(_, key)| key.get(lang)).collect::<Vec<_>>(),
