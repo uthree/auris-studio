@@ -3574,6 +3574,25 @@ impl PianoRoll {
                     .flex_shrink_0()
                     .child(Key::AgentSystemPromptHelp.get(ui_language())),
             );
+        if self.in_agent_settings() {
+            rows = rows
+                .child(
+                    button(
+                        "agent-preferences-link",
+                        Key::AgentPreferencesLink.get(ui_language()),
+                    )
+                    .h_auto()
+                    .min_h(px(44.))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|v, _, _, cx| v.open_personalization(cx))),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .flex_shrink_0()
+                        .child(Key::AgentPreferencesLinkHelp.get(ui_language())),
+                );
+        }
         let prefs = settings.preferences();
         for (field, help, id, current) in [
             (

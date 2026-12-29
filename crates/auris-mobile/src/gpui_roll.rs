@@ -716,6 +716,10 @@ impl PianoRoll {
             || !matches!(self.recovery.dialog, recovery::RecoveryDialog::Hidden)
             || self.reference_take.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
         {
             return;
         }
@@ -747,6 +751,10 @@ impl PianoRoll {
             || self.project_browser.open
             || self.project_browser.about.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
             || self.clip_processor.is_some()
         {
             return;

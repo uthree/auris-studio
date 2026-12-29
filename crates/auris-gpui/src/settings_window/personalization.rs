@@ -106,19 +106,8 @@ impl SettingsWindow {
         if self.personalization.busy || self.personalization.confirming {
             return;
         }
-        let title = self.t(if selection.is_some() {
-            Key::PreferenceDeleteTitle
-        } else {
-            Key::PreferenceResetTitle
-        });
-        let detail = match &selection {
-            Some(selection) => format!(
-                "{}\n\n{}",
-                selection.context,
-                self.t(Key::PreferenceDeleteNote)
-            ),
-            None => self.t(Key::PreferenceResetQuestion).to_owned(),
-        };
+        let (title, detail) =
+            crate::ui::preference_form::deletion_prompt(selection.as_ref(), self.language);
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             title,
