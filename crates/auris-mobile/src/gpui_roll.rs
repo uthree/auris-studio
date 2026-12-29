@@ -135,6 +135,9 @@ mod controls;
 #[cfg(target_os = "android")]
 #[path = "gpui_curve_lane.rs"]
 mod curve_lane;
+#[cfg(any(target_os = "android", test))]
+#[path = "gpui_event_layout.rs"]
+mod event_layout;
 #[cfg(target_os = "android")]
 #[path = "gpui_event_list.rs"]
 mod event_list;
@@ -1780,10 +1783,14 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.event_list.open {
+            let table_width = px(event_layout::pane_width(
+                width.as_f32(),
+                window.rem_size().as_f32(),
+            ));
             let table = self
-                .render_event_list(px(370.), false, cx)
+                .render_event_list(table_width, false, cx)
                 .flex_none()
-                .w(px(370.));
+                .w(table_width);
             return panel
                 .child(
                     div().relative().flex_1().min_h_0().child(
@@ -1794,7 +1801,7 @@ impl Render for PianoRoll {
                             .gap(px(8.))
                             .child(self.render_grid(
                                 window.rem_size(),
-                                width - px(378.),
+                                width - table_width - px(8.),
                                 compact,
                                 cx,
                             ))

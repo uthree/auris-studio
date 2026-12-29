@@ -18,7 +18,7 @@ use shared::{
     EventColumn, cell_text, clip_time, follows_to, now_playing, parse_cell, row_cells, rows_in_view,
 };
 
-const ROW_HEIGHT: Pixels = px(32.);
+use super::event_layout::Layout;
 
 #[derive(Default)]
 pub(super) struct EventList {
@@ -162,13 +162,14 @@ impl PianoRoll {
                 || (vec![false; events.len()], None),
                 |at| now_playing(&events, at),
             );
+        let layout = Layout::new(width.as_f32(), crate::gpui_android::body_size());
         let in_view = {
             let handle = self.event_list.scroll.0.borrow();
             let base = &handle.base_handle;
             rows_in_view(
                 base.offset().y.as_f32(),
                 base.bounds().size.height.as_f32(),
-                ROW_HEIGHT.as_f32(),
+                layout.height(),
             )
         };
         if let Some(row) = cursor
@@ -182,15 +183,15 @@ impl PianoRoll {
         self.event_list.followed = cursor;
         let playing: Rc<[bool]> = sounding.into();
         let length = editor.length();
-        let scale = (width.as_f32() / 370.).clamp(0.65, 1.);
+        let scale = layout.scale;
         let header = div()
             .flex()
-            .h(ROW_HEIGHT)
+            .h(px(layout.height()))
             .flex_shrink_0()
             .items_center()
             .bg(rgb(palette().raised))
             .children(
-                EventColumn::ALL.map(|col| cell(col, scale).child(col.label().get(ui_language()))),
+                EventColumn::ALL.map(|col| cell(col, layout).child(col.label().get(ui_language()))),
             );
         let list = uniform_list(
             "midi-events",
@@ -223,14 +224,15 @@ impl PianoRoll {
                             .id(("midi-event-row", index))
                             .flex()
                             .w_full()
-                            .h(ROW_HEIGHT)
+                            .when(layout.columns < 6, |row| row.flex_wrap())
+                            .h(px(layout.height()))
                             .items_center()
                             .bg(rgb(background))
                             .when(event.at >= length, |row| row.opacity(0.65))
                             .text_color(rgb(color))
                             .children(EventColumn::ALL.into_iter().zip(cells).map(
                                 |(col, value)| {
-                                    cell(col, scale).id(col.index()).child(value).on_click(
+                                    cell(col, layout).id(col.index()).child(value).on_click(
                                         cx.listener(move |view, _, _, cx| {
                                             view.touch_event_cell(id, event, col, cx);
                                         }),
@@ -245,7 +247,10 @@ impl PianoRoll {
         .flex_1()
         .min_h_0()
         .w_full();
-        panel.text_size(px(13.)).child(header).child(list)
+        panel
+            .text_size(px(14. * scale))
+            .when(layout.columns == 6, |p| p.child(header))
+            .child(list)
     }
 
     fn event_selected(&self, event: ClipEvent) -> bool {
@@ -339,7 +344,27 @@ impl PianoRoll {
     }
 }
 
-fn cell(column: EventColumn, scale: f32) -> Div {
+fn cell(column: EventColumn, layout: Layout) -> Div {
+    let scale = layout.scale;
+    if layout.columns < 6 {
+        return div()
+            .w(crate::gpui::relative(1. / layout.columns as f32))
+            .h(px(layout.cell_height))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_w_0()
+            .px(px(3.))
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_size(px(12. * scale))
+                    .text_color(rgb(palette().muted))
+                    .truncate()
+                    .child(column.label().get(ui_language())),
+            );
+    }
     let element = div()
         .h_full()
         .flex()
@@ -351,11 +376,14 @@ fn cell(column: EventColumn, scale: f32) -> Div {
     match column.width() {
         Some(width) => {
             let width = if column == EventColumn::Value {
-                width + 8.
+                width + 18.
             } else {
                 width
             };
-            element.w(px(width * scale)).flex_shrink_0().justify_end()
+            element
+                .w(px(width.max(48.) * scale))
+                .flex_shrink_0()
+                .justify_end()
         }
         None => element.flex_1(),
     }
