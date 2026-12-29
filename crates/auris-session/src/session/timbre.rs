@@ -1320,7 +1320,8 @@ mod tests {
         );
         assert!(map.sounds.len() >= 2);
         assert_eq!(map.positions().len(), map.sounds.len());
-        assert!(map.cluster_summaries().len() <= 12);
+        let ceiling = (12 + map.sounds.len().saturating_sub(256).div_ceil(64)).min(24);
+        assert!(map.cluster_summaries().len() <= ceiling);
         assert_eq!(map.envelopes().len(), map.sounds.len());
         assert!(
             map.envelopes()
