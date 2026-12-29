@@ -4,6 +4,7 @@ param(
     [switch] $Studio,
     [switch] $Gpui,
     [switch] $Release,
+    [string] $EmulatorOnnxRuntime,
     [string] $VoicevoxCoreRoot,
     [string] $DictionaryRoot,
     [string[]] $Vst3Plugin = @(),
@@ -14,6 +15,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('EmulatorOnnxRuntime')) {
+    if (!$Gpui -or $Release -or $Abi -ne 'x86_64') {
+        throw 'Emulator ONNX Runtime requires an x86_64 GPUI debug APK.'
+    }
+    if (!$EmulatorOnnxRuntime -or !(Test-Path -LiteralPath $EmulatorOnnxRuntime -PathType Leaf)) {
+        throw 'Specify the x86_64 libonnxruntime.so file.'
+    }
+}
 if ($Studio -and $Gpui) {
     throw 'Choose either -Studio or -Gpui.'
 }
@@ -116,6 +125,10 @@ function Copy-PackagedVst3([string[]] $Plugins) {
     }
 }
 $nativeNames = @($libraryName) + @(Copy-PackagedVst3 $Vst3Plugin)
+if ($EmulatorOnnxRuntime) {
+    Copy-Item -LiteralPath $EmulatorOnnxRuntime -Destination (Join-Path $lib 'libonnxruntime.so')
+    $nativeNames += 'libonnxruntime.so'
+}
 if ($VoicevoxCoreRoot) {
     if (!$Gpui) { throw 'VOICEVOX CORE requires -Gpui.' }
     foreach ($name in 'libvoicevox_core.so','libvoicevox_onnxruntime.so') {
