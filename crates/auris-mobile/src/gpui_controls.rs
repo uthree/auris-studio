@@ -325,6 +325,7 @@ impl PianoRoll {
         self.arrangement.tuning_open = false;
         self.grid.cancel_paste();
         if self.panel != panel {
+            self.split_clips_active = false;
             #[cfg(target_os = "android")]
             if self.panel == Panel::Recording {
                 self.release_take_keys();
