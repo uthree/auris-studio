@@ -11,6 +11,13 @@ pub(super) enum Page {
 }
 
 impl PianoRoll {
+    pub(super) fn open_singing_settings(&mut self, cx: &mut Context<Self>) {
+        self.message = None;
+        self.refresh_connections();
+        self.settings_page = Some(Page::Singing);
+        cx.notify();
+    }
+
     pub(crate) fn in_agent_settings(&self) -> bool {
         self.settings_page == Some(Page::Agent)
     }
@@ -188,10 +195,7 @@ impl PianoRoll {
         }
         content = content.child(
             link("settings-singing", Key::TabSinging).on_click(cx.listener(|v, _, _, cx| {
-                v.message = None;
-                v.refresh_connections();
-                v.settings_page = Some(Page::Singing);
-                cx.notify();
+                v.open_singing_settings(cx);
             })),
         );
         if self.editor.is_ok() && !self.is_recording() && !self.workshop.open {
