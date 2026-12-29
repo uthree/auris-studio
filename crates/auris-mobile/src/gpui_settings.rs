@@ -37,13 +37,68 @@ impl PianoRoll {
                     .text_color(rgb(palette().text)),
             )
             .on_click(cx.listener(|view, _, _, cx| {
+                view.settings_query.clear();
                 view.settings_page = Some(Page::General);
                 cx.notify();
             }))
     }
 
+    fn search_settings(&mut self, cx: &mut Context<Self>) {
+        use crate::gpui_text_input::{composer_height, focus_search, take_search_preview};
+        use std::sync::mpsc::TryRecvError;
+
+        if self.settings_search_height.is_some() {
+            return;
+        }
+        let receiver = match focus_search(Key::SearchSettings, &self.settings_query) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.settings_search_height = Some(64);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                executor.timer(std::time::Duration::from_millis(55)).await;
+                let (value, done) = match receiver.try_recv() {
+                    Ok(value) => (value, true),
+                    Err(TryRecvError::Disconnected) => (None, true),
+                    Err(TryRecvError::Empty) => (take_search_preview(), false),
+                };
+                let height = (!done).then(|| composer_height().max(48));
+                if view
+                    .update(cx, |v, cx| {
+                        let changed = v.settings_search_height != height;
+                        v.settings_search_height = height;
+                        if let Some(text) = value
+                            && v.settings_page == Some(Page::General)
+                        {
+                            v.settings_query = text;
+                            cx.notify();
+                        } else if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                    || done
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_page = match page {
+            Page::General if !self.settings_query.is_empty() => {
+                self.settings_query.clear();
+                Some(Page::General)
+            }
             Page::General => None,
             Page::Agent if self.close_connection_overlay() => Some(Page::Agent),
             Page::Singing if self.singing_back() => Some(Page::Singing),
@@ -106,6 +161,43 @@ impl PianoRoll {
                     .child(self.singing_settings(cx)),
             );
         }
+        let query = &self.settings_query;
+        let matches = |key| crate::settings_search::matches(query, key);
+        let mut found = matches(Key::AppearanceHeading);
+        let frame =
+            frame
+                .pb(px(self.settings_search_height.unwrap_or_default() as f32))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(
+                            button("settings-search", "")
+                                .flex_1()
+                                .min_w_0()
+                                .min_h(px(44.))
+                                .child(div().flex_1().min_w_0().truncate().child(
+                                    if query.is_empty() {
+                                        Key::SearchSettings.get(lang).to_owned()
+                                    } else {
+                                        query.clone()
+                                    },
+                                ))
+                                .on_click(cx.listener(|view, _, _, cx| view.search_settings(cx))),
+                        )
+                        .children((!query.is_empty()).then(|| {
+                            button("settings-search-clear", "×")
+                                .min_w(px(44.))
+                                .min_h(px(44.))
+                                .justify_center()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.settings_query.clear();
+                                    cx.notify();
+                                }))
+                        })),
+                );
         let current = crate::gpui_android::theme_choice();
         let mut content = div()
             .flex()
@@ -113,60 +205,62 @@ impl PianoRoll {
             .flex_none()
             .w_full()
             .max_w(px(640.))
-            .gap(px(8.))
-            .child(
+            .gap(px(8.));
+        if found {
+            content = content.child(
                 div()
                     .text_sm()
                     .text_color(rgb(palette().muted))
                     .child(Key::AppearanceHeading.get(lang)),
             );
-        for (choice, key) in [
-            (0, Key::MobileThemeDark),
-            (1, Key::MobileThemeLight),
-            (2, Key::LanguageFollowSystem),
-        ] {
-            let colors = match choice {
-                0 => crate::glass_palette::GlassPalette::new(true),
-                1 => crate::glass_palette::GlassPalette::new(false),
-                _ => palette(),
-            };
-            content = content.child(
-                div()
-                    .id(("app-theme", choice as usize))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(12.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .min_h(px(48.))
-                    .bg(rgb(if current == choice {
-                        palette().selected
-                    } else {
-                        palette().surface
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_none()
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .bg(rgb(colors.background))
-                            .text_color(rgb(colors.text))
-                            .text_sm()
-                            .child("Aa"),
-                    )
-                    .child(div().flex_1().min_w_0().child(key.get(lang)))
-                    .when(current == choice, |row| row.child("✓"))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Err(error) = crate::gpui_android::set_theme(choice) {
-                            view.message = Some(error.into());
-                        }
-                        cx.notify();
-                    })),
-            );
+            for (choice, key) in [
+                (0, Key::MobileThemeDark),
+                (1, Key::MobileThemeLight),
+                (2, Key::LanguageFollowSystem),
+            ] {
+                let colors = match choice {
+                    0 => crate::glass_palette::GlassPalette::new(true),
+                    1 => crate::glass_palette::GlassPalette::new(false),
+                    _ => palette(),
+                };
+                content = content.child(
+                    div()
+                        .id(("app-theme", choice as usize))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(12.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .min_h(px(48.))
+                        .bg(rgb(if current == choice {
+                            palette().selected
+                        } else {
+                            palette().surface
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_none()
+                                .size(px(32.))
+                                .rounded(px(8.))
+                                .bg(rgb(colors.background))
+                                .text_color(rgb(colors.text))
+                                .text_sm()
+                                .child("Aa"),
+                        )
+                        .child(div().flex_1().min_w_0().child(key.get(lang)))
+                        .when(current == choice, |row| row.child("✓"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Err(error) = crate::gpui_android::set_theme(choice) {
+                                view.message = Some(error.into());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
         }
         let link = |id: &'static str, key: Key| {
             div()
@@ -182,8 +276,11 @@ impl PianoRoll {
                 .child(div().flex_1().min_w_0().child(key.get(lang)))
                 .child("›")
         };
-        content = content.child(div().h(px(1.)).my(px(8.)).bg(rgb(palette().border)));
-        if self.agent.can_switch_conversation() {
+        if found {
+            content = content.child(div().h(px(1.)).my(px(8.)).bg(rgb(palette().border)));
+        }
+        if self.agent.can_switch_conversation() && matches(Key::AgentPanel) {
+            found = true;
             content = content.child(
                 link("settings-agent", Key::AgentPanel).on_click(cx.listener(|view, _, _, cx| {
                     if view.agent.can_switch_conversation() {
@@ -193,16 +290,23 @@ impl PianoRoll {
                 })),
             );
         }
-        content = content.child(
-            link("settings-singing", Key::TabSinging).on_click(cx.listener(|v, _, _, cx| {
-                v.open_singing_settings(cx);
-            })),
-        );
+        if matches(Key::TabSinging) {
+            found = true;
+            content = content.child(link("settings-singing", Key::TabSinging).on_click(
+                cx.listener(|v, _, _, cx| {
+                    v.open_singing_settings(cx);
+                }),
+            ));
+        }
         if self.editor.is_ok() && !self.is_recording() && !self.workshop.open {
             for (id, key, panel) in [
                 ("settings-audio", Key::TabAudio, Panel::Recording),
                 ("settings-midi", Key::TabMidi, Panel::Midi),
             ] {
+                if !matches(key) {
+                    continue;
+                }
+                found = true;
                 content =
                     content.child(link(id, key).on_click(cx.listener(move |view, _, _, cx| {
                         view.settings_page = None;
@@ -217,12 +321,19 @@ impl PianoRoll {
                     })));
             }
         }
-        content = content.child(link("settings-about", Key::CmdAbout).on_click(cx.listener(
-            |view, _, _, cx| {
-                view.settings_page = None;
-                view.show_about(cx);
-            },
-        )));
+        if matches(Key::CmdAbout) {
+            found = true;
+            content = content.child(link("settings-about", Key::CmdAbout).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.settings_page = None;
+                    view.settings_query.clear();
+                    view.show_about(cx);
+                },
+            )));
+        }
+        if !found {
+            content = content.child(Key::NoSettingsMatch.get(lang));
+        }
         frame.child(
             div()
                 .id("settings-list")
