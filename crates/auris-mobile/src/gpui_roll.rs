@@ -1278,6 +1278,21 @@ fn canvas_ink(fill: crate::gpui::Hsla) -> u32 {
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "android")]
+        {
+            self.startup_keys.rendered = false;
+        }
+        let panel = self.render_surface(window, cx);
+        #[cfg(target_os = "android")]
+        if !self.startup_keys.rendered {
+            self.startup_keys.access.take();
+        }
+        panel
+    }
+}
+
+impl PianoRoll {
+    fn render_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(target_os = "android")]
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();

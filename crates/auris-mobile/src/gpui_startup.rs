@@ -7,6 +7,9 @@ use super::{Panel, PianoRoll, button, ui_language};
 #[path = "../../auris-gpui/src/ui/start_navigation.rs"]
 pub(super) mod navigation;
 
+#[path = "gpui_startup_access.rs"]
+pub(super) mod access;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Choice {
     Settings,
@@ -18,9 +21,20 @@ enum Choice {
     Resume,
 }
 
+const ORDER: [Choice; 6] = [
+    Choice::Settings,
+    Choice::Empty,
+    Choice::Workshop,
+    Choice::Projects,
+    Choice::Recent,
+    Choice::Resume,
+];
+
 #[derive(Default)]
 pub(super) struct Selection {
     current: Choice,
+    pub(super) rendered: bool,
+    pub(super) access: Option<access::Bridge>,
     scroll: crate::gpui::ScrollHandle,
 }
 
@@ -105,19 +119,39 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn activate_startup(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if !self.startup_open
+            || self.document_transfer.is_some()
+            || self.workshop.open
+            || self.project_browser.open
+            || self.settings_page.is_some()
+        {
+            return;
+        }
+        match choice {
+            Choice::Settings => self.settings_page = Some(super::settings::Page::General),
+            Choice::Empty => self.new_empty_project(cx),
+            Choice::Workshop => self.open_workshop(cx),
+            Choice::Projects => self.show_projects(cx),
+            Choice::Recent => self.show_recent(cx),
+            Choice::Resume if self.editor.is_ok() => self.resume_editor(cx),
+            Choice::Resume => return,
+        }
+        cx.notify();
+    }
+
     fn startup_key(
         &mut self,
         event: &crate::gpui::KeyDownEvent,
         window: &mut crate::gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        use Choice::*;
         if !self.roll_focus.is_focused(window) || self.document_transfer.is_some() {
             return;
         }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
-        let order = [Settings, Empty, Workshop, Projects, Recent, Resume];
+        let order = ORDER;
         let count = order.len() - usize::from(self.editor.is_err());
         let current = order[..count]
             .iter()
@@ -134,14 +168,7 @@ impl PianoRoll {
         } else if !event.is_held && mods.number_of_modifiers() == 0 {
             match key {
                 "escape" if self.startup_from_editor => self.resume_editor(cx),
-                "enter" => match order[current] {
-                    Settings => self.settings_page = Some(super::settings::Page::General),
-                    Empty => self.new_empty_project(cx),
-                    Workshop => self.open_workshop(cx),
-                    Projects => self.show_projects(cx),
-                    Recent => self.show_recent(cx),
-                    Resume => self.resume_editor(cx),
-                },
+                "enter" => self.activate_startup(order[current], cx),
                 _ => return,
             }
         } else {
@@ -152,12 +179,32 @@ impl PianoRoll {
     }
 
     pub(super) fn render_startup(
-        &self,
+        &mut self,
         colors: crate::glass_palette::GlassPalette,
         cx: &Context<Self>,
     ) -> Div {
         let lang = ui_language();
+        self.startup_keys.rendered = true;
+        let bridge = self
+            .startup_keys
+            .access
+            .get_or_insert_with(|| access::Bridge::new(cx));
+        let frame = bridge.frame();
         let mark = |button: Stateful<Div>, choice| {
+            let key = match choice {
+                Choice::Settings => Key::Settings,
+                Choice::Empty => Key::ChooseEmpty,
+                Choice::Workshop => Key::WorkshopTitle,
+                Choice::Projects => Key::MobileProjects,
+                Choice::Recent => Key::ChooseRecent,
+                Choice::Resume => Key::ResumeProject,
+            };
+            let label = match choice {
+                Choice::Empty => format!("{}. {}", key.get(lang), Key::ChooseEmptyHelp.get(lang)),
+                Choice::Workshop => format!("{}. {}", key.get(lang), Key::ChooseAiHelp.get(lang)),
+                _ => key.get(lang).to_owned(),
+            };
+            let button = frame.mark(button, choice, label);
             button
                 .border_2()
                 .border_color(if self.startup_keys.current == choice {
@@ -193,7 +240,7 @@ impl PianoRoll {
                 )
                 .children(name.map(|name| div().min_w_0().truncate().child(name.into_owned())))
         });
-        div().flex().flex_col().flex_1().min_h_0().child(
+        let panel = div().flex().flex_col().flex_1().min_h_0().child(
             div()
                 .track_focus(&self.roll_focus)
                 .on_key_down(cx.listener(Self::startup_key))
@@ -288,6 +335,9 @@ impl PianoRoll {
                         .children(resume)
                         .children(self.message.clone()),
                 ),
-        )
+        );
+        panel
+            .relative()
+            .child(frame.publish(self.startup_keys.scroll.clone()))
     }
 }
