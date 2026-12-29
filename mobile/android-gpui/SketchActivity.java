@@ -59,7 +59,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
     private static native void finishMicrophonePermission(boolean granted);
-    private static native void loseOutputFocus(long requestId);
+    private static native void outputFocusChanged(long requestId, int change);
     private static native void receiveViewedProject(String uri);
     private static native void showPendingAgentApproval();
     private static native void showGenerationProgress();
@@ -71,8 +71,12 @@ public final class SketchActivity extends NativeActivity {
     private static final int GENERATION_PERMISSION = 6174;
     private boolean requestingMicrophone;
     private boolean microphoneGrantedOnFocus;
+    private AlertDialog planDialog;
+    private Runnable refreshPlanLanguage;
+    private static native String planLabels(String tag);
     private AlertDialog textDialog;
-    private AlertDialog transcriptDialog;
+    private AlertDialog actionDialog;
+    private Runnable refreshActionLanguage;
     private DocumentRequest documentRequest;
     private String projectDirectory;
     private static final int EXPORT_PROJECT = 1;
@@ -212,8 +216,10 @@ public final class SketchActivity extends NativeActivity {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         boolean dark = isDarkMode(this);
         refreshComposerColors(dark);
+        if (refreshPlanLanguage != null) refreshPlanLanguage.run();
         if (refreshComposerLanguage != null) refreshComposerLanguage.run();
         if (refreshDialogLanguage != null) refreshDialogLanguage.run();
+        if (refreshActionLanguage != null) refreshActionLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
             getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
@@ -252,13 +258,40 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
-    public void markdownAction(String value, boolean open, String label, String failure) {
+    // Keep the URL, transcript, scroll position and selection intact during locale changes.
+    private void showActionDialog(AlertDialog target, java.util.function.Supplier<String> title,
+                                  java.util.function.Supplier<String> positive) {
+        actionDialog = target;
+        refreshActionLanguage = () -> {
+            if (!target.isShowing()) return;
+            target.setTitle(title.get());
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(positive.get());
+            Button cancel = target.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (cancel != null) cancel.setText(getString(android.R.string.cancel));
+        };
+        target.setOnDismissListener(dialog -> {
+            if (actionDialog == dialog) {
+                actionDialog = null;
+                refreshActionLanguage = null;
+            }
+        });
+        target.show();
+    }
+
+    public void markdownAction(String value, boolean open, String labelData, String failureData) {
+        final java.util.function.Supplier<String> label, failure;
+        try {
+            label = dialogLabel(labelData);
+            failure = dialogLabel(failureData);
+        } catch (org.json.JSONException invalid) {
+            return;
+        }
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (!open) {
                 boolean copied = copyPrivateText(value);
                 if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
-                    android.widget.Toast.makeText(this, copied ? label : failure,
+                    android.widget.Toast.makeText(this, copied ? label.get() : failure.get(),
                             android.widget.Toast.LENGTH_SHORT).show();
                 }
                 return;
@@ -266,14 +299,16 @@ public final class SketchActivity extends NativeActivity {
             Uri uri = Uri.parse(value);
             if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
-            systemDialog(this).setTitle(label).setMessage(value)
+            if (actionDialog != null) return;
+            AlertDialog confirm = systemDialog(this).setTitle(label.get()).setMessage(value)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(label, (dialog, which) -> {
+                    .setPositiveButton(label.get(), (dialog, which) -> {
                         if (!openWebPage(value)) {
-                            android.widget.Toast.makeText(this, failure,
+                            android.widget.Toast.makeText(this, failure.get(),
                                     android.widget.Toast.LENGTH_SHORT).show();
                         }
-                    }).show();
+                    }).create();
+            showActionDialog(confirm, label, label);
         });
     }
 
@@ -443,10 +478,14 @@ public final class SketchActivity extends NativeActivity {
         }
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(musicAttributes())
-            .setWillPauseWhenDucked(true)
+            // Let Android attenuate media for notifications without stopping the transport.
+            // AAudio can require client-side attenuation instead.
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(change -> {
-                if (change < 0) {
-                    loseOutputFocus(requestId);
+                synchronized (SketchActivity.this) {
+                    if (outputFocus != null && outputFocusId == requestId && !outputFocusClosed) {
+                        outputFocusChanged(requestId, change);
+                    }
                 }
             }, new Handler(Looper.getMainLooper()))
             .build();
@@ -455,6 +494,7 @@ public final class SketchActivity extends NativeActivity {
         }
         outputFocus = request;
         outputFocusId = requestId;
+        outputFocusChanged(requestId, AudioManager.AUDIOFOCUS_GAIN);
         return true;
     }
 
@@ -465,6 +505,7 @@ public final class SketchActivity extends NativeActivity {
                 audio.abandonAudioFocusRequest(outputFocus);
             }
             outputFocus = null;
+            outputFocusChanged(requestId, 0);
             if (transportRunning) {
                 transportRunning = false;
                 runOnUiThread(this::updateScreenPolicy);
@@ -987,6 +1028,77 @@ public final class SketchActivity extends NativeActivity {
     }
 
     /** Starts ChatGPT account operations and returns the current nonblocking session snapshot. */
+    // The same notice is available after first sign-in from the account settings.
+    public void showChatGptPlan(boolean automatic) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || planDialog != null) return;
+            android.content.SharedPreferences preferences = getSharedPreferences("chatgpt-ui", MODE_PRIVATE);
+            if (automatic && preferences.getBoolean("welcome_shown", false)) return;
+
+            AlertDialog.Builder builder = systemDialog(this);
+            Context context = builder.getContext();
+            ScrollView scroll = new ScrollView(context);
+            LinearLayout content = new LinearLayout(context);
+            content.setOrientation(LinearLayout.VERTICAL);
+            int gap = Math.round(16 * getResources().getDisplayMetrics().density);
+            content.setPadding(gap, gap, gap, gap);
+            TextView title = new TextView(context);
+            title.setAccessibilityHeading(true);
+            title.setTextSize(20);
+            TextView message = new TextView(context);
+            message.setTextSize(16);
+            message.setPadding(0, gap, 0, gap);
+            Button manage = new Button(context);
+            Button dismiss = new Button(context, null, android.R.attr.borderlessButtonStyle);
+            content.addView(title);
+            content.addView(message);
+            for (Button button : new Button[]{manage, dismiss}) {
+                button.setSingleLine(false);
+                button.setAllCaps(false);
+                button.setMinHeight(3 * gap);
+                content.addView(button);
+            }
+            scroll.addView(content);
+            AlertDialog target = builder.setView(scroll).create();
+            planDialog = target;
+            refreshPlanLanguage = () -> {
+                try {
+                    String tag = getResources().getConfiguration().getLocales().get(0).toLanguageTag();
+                    org.json.JSONObject labels = new org.json.JSONObject(planLabels(tag));
+                    title.setText(labels.getString("title"));
+                    message.setText(labels.getString("message"));
+                    manage.setText(labels.getString("manage"));
+                    dismiss.setText(labels.getString("dismiss"));
+                    String failure = labels.getString("failure");
+                    manage.setOnClickListener(v -> {
+                        if (openWebPage(ChatGptAuth.USAGE)) {
+                            target.dismiss();
+                        } else {
+                            android.widget.Toast.makeText(this, failure, android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (org.json.JSONException invalid) {
+                    Log.w("Auris", "Invalid plan dialog labels");
+                    if (target.isShowing()) target.dismiss();
+                    planDialog = null;
+                    refreshPlanLanguage = null;
+                }
+            };
+            dismiss.setOnClickListener(v -> target.dismiss());
+            target.setOnDismissListener(dialog -> {
+                if (planDialog == dialog) {
+                    planDialog = null;
+                    refreshPlanLanguage = null;
+                }
+            });
+            if (automatic) {
+                target.setOnShowListener(dialog -> preferences.edit().putBoolean("welcome_shown", true).apply());
+            }
+            refreshPlanLanguage.run();
+            if (planDialog == target) target.show();
+        });
+    }
+
     public String chatGpt(String action) {
         return ChatGptAuth.run(this, action);
     }
@@ -1029,9 +1141,17 @@ public final class SketchActivity extends NativeActivity {
         return new AlertDialog.Builder(context, theme);
     }
 
-    public void selectTranscript(String value, String title, String close, String failure) {
+    public void selectTranscript(String value, String titleData, String closeData, String failureData) {
+        final java.util.function.Supplier<String> title, close, failure;
+        try {
+            title = dialogLabel(titleData);
+            close = dialogLabel(closeData);
+            failure = dialogLabel(failureData);
+        } catch (org.json.JSONException invalid) {
+            return;
+        }
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || transcriptDialog != null) return;
+            if (isFinishing() || isDestroyed() || actionDialog != null) return;
             AlertDialog.Builder builder = systemDialog(this);
             android.widget.TextView text = new android.widget.TextView(builder.getContext()) {
                 @Override
@@ -1042,7 +1162,7 @@ public final class SketchActivity extends NativeActivity {
                     if (a < 0 || b < 0 || a == b) return false;
                     String selected = getText().subSequence(Math.min(a, b), Math.max(a, b)).toString();
                     if (!copyPrivateText(selected)) {
-                        android.widget.Toast.makeText(SketchActivity.this, failure,
+                        android.widget.Toast.makeText(SketchActivity.this, failure.get(),
                                 android.widget.Toast.LENGTH_SHORT).show();
                     } else {
                         clearFocus();
@@ -1057,15 +1177,12 @@ public final class SketchActivity extends NativeActivity {
             text.setText(value);
             android.widget.ScrollView scroll = new android.widget.ScrollView(builder.getContext());
             scroll.addView(text);
-            transcriptDialog = builder
-                    .setTitle(title)
+            AlertDialog transcript = builder
+                    .setTitle(title.get())
                     .setView(scroll)
-                    .setPositiveButton(close, null)
+                    .setPositiveButton(close.get(), null)
                     .create();
-            transcriptDialog.setOnDismissListener(dialog -> {
-                if (transcriptDialog == dialog) transcriptDialog = null;
-            });
-            transcriptDialog.show();
+            showActionDialog(transcript, title, close);
         });
     }
 
@@ -1403,14 +1520,13 @@ public final class SketchActivity extends NativeActivity {
                     return true;
                 });
             }
-            if (!search) {
-                panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-                    if (composer == bar) {
-                        float scale = v.getResources().getDisplayMetrics().density;
-                        composerHeight((int)Math.ceil((b - t) / scale));
-                    }
-                });
-            }
+            // Search results also need to clear the native bar above the IME.
+            panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                if (composer == bar) {
+                    float scale = v.getResources().getDisplayMetrics().density;
+                    composerHeight((int)Math.ceil((b - t) / scale));
+                }
+            });
             composer = bar;
             // Keep the same EditText, selection and IME session across configuration changes.
             refreshComposerMetrics = () -> {
@@ -1481,6 +1597,39 @@ public final class SketchActivity extends NativeActivity {
                 briefResult = null;
                 finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
             });
+            if (!search) {
+                // Offer the same actions while accessibility focus stays in the editor.
+                // The APK packager links resources without generating a Java R class.
+                int submitId = getResources().getIdentifier("composer_submit", "id", getPackageName());
+                int draftId = getResources().getIdentifier("composer_keep_draft", "id", getPackageName());
+                input.setAccessibilityDelegate(new android.view.View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(android.view.View host,
+                            android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        if (composer != bar || !bar.isShowing()) return;
+                        String draft = labels.active.optString("keepDraft");
+                        if (draftId != 0 && !draft.isEmpty()) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(draftId, draft));
+                        }
+                        if (submitId != 0 && send.isEnabled() && send.length() > 0) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(submitId, send.getText()));
+                        }
+                    }
+
+                    @Override public boolean performAccessibilityAction(android.view.View host,
+                            int action, Bundle args) {
+                        if (action != 0 && (action == submitId || action == draftId)) {
+                            if (composer != bar || !bar.isShowing()) return false;
+                            if (action == submitId) return send.isEnabled() && send.performClick();
+                            bar.dismiss();
+                            return true;
+                        }
+                        return super.performAccessibilityAction(host, action, args);
+                    }
+                });
+            }
             bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
             input.requestFocus();
             input.post(() -> {
@@ -1524,12 +1673,30 @@ public final class SketchActivity extends NativeActivity {
         minimumTouchTarget(accept);
         actions.addView(cancel);
         actions.addView(accept);
+        android.widget.HorizontalScrollView actionStrip = new android.widget.HorizontalScrollView(context);
+        actionStrip.setFillViewport(true);
+        actionStrip.setScrollbarFadingEnabled(false);
+        actionStrip.addView(actions);
         LinearLayout panel = new LinearLayout(context) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
                 int height = MeasureSpec.getSize(heightSpec);
                 boolean compact = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
                     && height < 240 * density && MeasureSpec.getSize(widthSpec) >= 400 * density;
+                // Measure translated labels at the current font scale. Stack only if both
+                // touch targets fit above the keyboard, otherwise allow horizontal scrolling.
+                int available = Math.max(0, MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight());
+                int limit = compact ? available / 2 : available;
+                boolean stack = false;
+                if (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                    int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                    cancel.measure(natural, natural);
+                    accept.measure(natural, natural);
+                    int rows = cancel.getMeasuredHeight() + accept.getMeasuredHeight();
+                    stack = (compact || cancel.getMeasuredWidth() + accept.getMeasuredWidth() > limit)
+                        && rows + (compact ? 0 : input.getMinimumHeight() + height / 3) <= height;
+                }
+                actions.setOrientation(stack ? VERTICAL : HORIZONTAL);
                 setOrientation(compact ? HORIZONTAL : VERTICAL);
                 setGravity(android.view.Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams label = (LinearLayout.LayoutParams) help.getLayoutParams();
@@ -1544,8 +1711,13 @@ public final class SketchActivity extends NativeActivity {
                 field.width = compact ? 0 : LayoutParams.MATCH_PARENT;
                 // Let long drafts shrink and scroll before pushing the actions off screen.
                 field.weight = compact ? 3 : 1;
-                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actions.getLayoutParams();
-                buttons.width = compact ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT;
+                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actionStrip.getLayoutParams();
+                buttons.width = LayoutParams.MATCH_PARENT;
+                if (compact) {
+                    int naturalWidth = stack ? Math.max(cancel.getMeasuredWidth(), accept.getMeasuredWidth())
+                        : cancel.getMeasuredWidth() + accept.getMeasuredWidth();
+                    buttons.width = Math.min(naturalWidth, limit);
+                }
                 field.height = LayoutParams.WRAP_CONTENT;
                 int lines = compact ? 3 : 8;
                 if (input.getMaxLines() != lines) input.setMaxLines(lines);
@@ -1555,7 +1727,7 @@ public final class SketchActivity extends NativeActivity {
         panel.setPadding(gap, 0, gap, 0);
         panel.addView(help);
         panel.addView(input);
-        panel.addView(actions, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        panel.addView(actionStrip, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         AlertDialog dialog = builder.setView(panel).create();
         cancel.setOnClickListener(v -> dialog.cancel());
         accept.setOnClickListener(v -> {
@@ -1590,6 +1762,7 @@ public final class SketchActivity extends NativeActivity {
         input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
                                      : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setText(inputAction(input));
         ok.setEnabled(true);
         ok.setOnClickListener(v -> {
             if (target != textDialog || !ok.isEnabled()) return;
@@ -1663,6 +1836,16 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    private static native String nextFieldLabel(String localeTag);
+
+    private String inputAction(EditText input) {
+        int action = input.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+        if (action == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT) {
+            return nextFieldLabel(getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+        }
+        return getString(android.R.string.ok);
+    }
+
     private Runnable dialogRefresh(AlertDialog target, EditText input,
                                    java.util.function.Supplier<String> label,
                                    java.util.function.Supplier<String> midiHint) {
@@ -1676,7 +1859,7 @@ public final class SketchActivity extends NativeActivity {
             if (split >= 0) target.setMessage(updated.substring(split + 1));
             if (midiHint != null && input.getError() != null) input.setError(midiHint.get());
             target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
-            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(inputAction(input));
         };
     }
 
@@ -1832,6 +2015,7 @@ public final class SketchActivity extends NativeActivity {
         GenerationService.clearApproval(this);
         signInStatus = agentGeneration = workshopGeneration = null;
         refreshGeneration();
+        if (planDialog != null) planDialog.dismiss();
         if (composer != null) composer.dismiss();
         updateBackTarget(0);
         synchronized (this) {
@@ -1847,8 +2031,8 @@ public final class SketchActivity extends NativeActivity {
             finishDocumentPick(documentRequest.location, "", "");
             documentRequest = null;
         }
-        if (transcriptDialog != null) {
-            transcriptDialog.dismiss();
+        if (actionDialog != null) {
+            actionDialog.dismiss();
         }
         if (textDialog != null) {
             textDialog.dismiss();

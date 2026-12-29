@@ -523,6 +523,7 @@ impl PianoRoll {
             .and_then(|e| e.session().singer_melody_span(e.track()));
         let Some(f) = self.finder() else { return };
         match a {
+            SingingSettings => self.open_singing_settings(cx),
             Target(axis, value) => f.targets[axis] = value,
             RangeSource(source) => {
                 if source == 2 {
@@ -642,6 +643,9 @@ impl PianoRoll {
             }
             if map.points().is_empty() {
                 page = page.child(t(Key::VoiceMapEmpty));
+                if f.scan.is_none() && f.measuring.is_none() {
+                    page = page.child(setup_button(&c, lang));
+                }
             } else {
                 let track_span = target.and_then(|tr| session.singer_melody_span(tr.id));
                 let targets = voice_targets(f.targets);

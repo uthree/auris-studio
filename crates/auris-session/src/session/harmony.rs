@@ -86,6 +86,7 @@ impl Session {
         };
         self.record(Edit::SetKey);
         self.project.harmony.keys.set_point(at, key);
+        self.invalidate_graph_if_harmonized();
     }
 
     /// Removes the key change in force at `at`, letting the key before it run through.
@@ -103,6 +104,7 @@ impl Session {
         }
         self.record(Edit::SetKey);
         self.project.harmony.keys.remove_point(at);
+        self.invalidate_graph_if_harmonized();
     }
 
     /// Sets the chord sounding from `at` onwards. New changes snap to the harmony grid.
@@ -139,6 +141,7 @@ impl Session {
     fn write_chord(&mut self, at: Ticks, chord: Numeral) {
         self.record(Edit::SetChord);
         self.project.harmony.chords.set_point(at, Some(chord));
+        self.invalidate_graph_if_harmonized();
     }
 
     /// Removes the chord change in force at `at`, letting the chord before it run through.
@@ -153,6 +156,7 @@ impl Session {
         };
         self.record(Edit::SetChord);
         self.project.harmony.chords.remove_point(at);
+        self.invalidate_graph_if_harmonized();
     }
 
     /// Moves the chord change in force at `from` to `to`, and says whether it moved one.
@@ -169,7 +173,11 @@ impl Session {
             return false;
         }
         self.record(Edit::MoveChord);
-        self.project.harmony.chords.move_point(from, to)
+        let moved = self.project.harmony.chords.move_point(from, to);
+        if moved {
+            self.invalidate_graph_if_harmonized();
+        }
+        moved
     }
 
     /// Empties the chords in `from..to`, leaving the key timeline alone.
@@ -183,6 +191,7 @@ impl Session {
         }
         self.record(Edit::ClearHarmony);
         self.project.harmony.clear(from, to);
+        self.invalidate_graph_if_harmonized();
     }
 
     /// Writes `chart` across `bars` bars from `from`, returning how many chords it wrote.
@@ -200,7 +209,9 @@ impl Session {
         // The meter the chart begins in: a progression was written in bars of one meter, and a
         // change part way through the stamped range does not re-bar the chart behind it.
         let signature = self.project.signatures.signature_at(from);
-        self.project.harmony.stamp(chart, from, bars, signature)
+        let written = self.project.harmony.stamp(chart, from, bars, signature);
+        self.invalidate_graph_if_harmonized();
+        written
     }
 
     /// Writes validated, bar-addressed agent harmony without pointer-grid snapping.
@@ -280,6 +291,23 @@ impl Session {
             // A chord map holds its last value indefinitely. Restore even silence explicitly:
             // clearing an already empty range cannot create this boundary before the stamp.
             self.project.harmony.chords.set_point(end, resumes);
+        }
+        self.invalidate_graph_if_harmonized();
+    }
+
+    fn invalidate_graph_if_harmonized(&mut self) {
+        let uses_harmony = self.project.tracks.iter().any(|track| {
+            track.kind.note_clips().is_some_and(|clips| {
+                clips.iter().any(|clip| {
+                    clip.transforms.iter().any(|slot| {
+                        slot.enabled
+                            && matches!(slot.transform, auris_core::NoteTransform::Harmonize { .. })
+                    })
+                })
+            })
+        });
+        if uses_harmony {
+            self.invalidate_graph();
         }
     }
 

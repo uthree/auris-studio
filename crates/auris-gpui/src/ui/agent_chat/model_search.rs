@@ -60,6 +60,25 @@ pub(crate) struct ModelOption {
     pub(crate) efforts: Option<Vec<ReasoningEffort>>,
 }
 
+/// Picks a live fallback model when the remembered model is no longer served by its provider.
+pub(crate) fn fallback_model(models: &[ModelOption], prefs: &AgentPreferences) -> Option<usize> {
+    if prefs.model.trim().is_empty()
+        || models.is_empty()
+        || models.iter().any(|model| model.matches(prefs))
+    {
+        return None;
+    }
+    models
+        .iter()
+        .position(|model| {
+            model
+                .connection
+                .as_ref()
+                .is_some_and(|route| route.matches(prefs))
+        })
+        .or(Some(0))
+}
+
 impl ModelOption {
     pub(crate) fn label(&self) -> String {
         let name = self.display_name.as_deref().unwrap_or(&self.name);
@@ -323,6 +342,32 @@ mod tests {
         ] {
             assert!(!ollama_cloud("rig", "openai", url, "gemma4:31b"));
         }
+    }
+
+    #[test]
+    fn fallback_requires_a_missing_selection_and_a_nonempty_listing() {
+        let options = models();
+        let mut prefs = AgentPreferences {
+            model: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(fallback_model(&options, &prefs), None);
+        prefs.model = "removed".into();
+        assert_eq!(fallback_model(&[], &prefs), None);
+        assert_eq!(fallback_model(&options, &prefs), Some(0));
+        prefs.model = options[2].name.clone();
+        assert_eq!(fallback_model(&options, &prefs), None);
+    }
+
+    #[test]
+    fn fallback_prefers_the_saved_route_over_an_unrelated_first_result() {
+        let mut options = models();
+        let prefs = AgentPreferences {
+            model: "removed".into(),
+            ..Default::default()
+        };
+        options[2].connection = Some(auris_agent::ModelConnection::from_preferences(&prefs));
+        assert_eq!(fallback_model(&options, &prefs), Some(2));
     }
 
     fn models() -> Vec<ModelOption> {

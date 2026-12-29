@@ -11,6 +11,13 @@ pub(super) enum Page {
 }
 
 impl PianoRoll {
+    pub(super) fn open_singing_settings(&mut self, cx: &mut Context<Self>) {
+        self.message = None;
+        self.refresh_connections();
+        self.settings_page = Some(Page::Singing);
+        cx.notify();
+    }
+
     pub(crate) fn in_agent_settings(&self) -> bool {
         self.settings_page == Some(Page::Agent)
     }
@@ -38,6 +45,7 @@ impl PianoRoll {
     pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_page = match page {
             Page::General => None,
+            Page::Agent if self.close_connection_overlay() => Some(Page::Agent),
             Page::Singing if self.singing_back() => Some(Page::Singing),
             Page::Singing | Page::Agent => Some(Page::General),
         };
@@ -75,6 +83,12 @@ impl PianoRoll {
             .gap(px(12.))
             .child(header);
         if page == Page::Agent {
+            if let Some(results) = self.live_search_results(cx) {
+                return frame.child(results);
+            }
+            if let Some(overlay) = self.connection_overlay(cx) {
+                return frame.child(overlay);
+            }
             return frame
                 .children(self.agent.status_text())
                 .child(self.agent_settings_rows(cx));
@@ -181,10 +195,7 @@ impl PianoRoll {
         }
         content = content.child(
             link("settings-singing", Key::TabSinging).on_click(cx.listener(|v, _, _, cx| {
-                v.message = None;
-                v.refresh_connections();
-                v.settings_page = Some(Page::Singing);
-                cx.notify();
+                v.open_singing_settings(cx);
             })),
         );
         if self.editor.is_ok() && !self.is_recording() && !self.workshop.open {

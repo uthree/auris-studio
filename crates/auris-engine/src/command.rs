@@ -97,6 +97,16 @@ pub enum EngineCommand {
         /// New value, clamped by the plugin.
         value: f32,
     },
+    /// Swaps a pre-built structural patch into a track's instrument without rebuilding the graph.
+    ///
+    /// The replaced patch travels back up the retired-data channel so nothing is dropped on the
+    /// audio callback thread.
+    UpdateInstrumentPatch {
+        /// Track position in the project.
+        track: usize,
+        /// Compiled immutable patch snapshot built off the audio thread.
+        patch: auris_core::RuntimePatch,
+    },
     /// Plays a note immediately, for the piano roll and the on-screen keyboard.
     NoteOn {
         /// Track position in the project.
@@ -262,6 +272,10 @@ impl std::fmt::Debug for EngineCommand {
                 .field("track", track)
                 .field("param", param)
                 .field("value", value)
+                .finish(),
+            Self::UpdateInstrumentPatch { track, .. } => f
+                .debug_struct("UpdateInstrumentPatch")
+                .field("track", track)
                 .finish(),
             Self::NoteOn {
                 track,

@@ -145,6 +145,75 @@ impl Session {
             .collect()
     }
 
+    /// Missing sounds that affect at least one exported half-open tick range.
+    ///
+    /// Compare at the output rate, including notes chased at the start of a cut.
+    /// As with [`Self::silent_tracks`], solo routing is left to the caller.
+    pub fn silent_tracks_in_ranges(
+        &self,
+        ranges: impl IntoIterator<Item = (auris_core::time::Ticks, auris_core::time::Ticks)>,
+        sample_rate: Option<u32>,
+    ) -> Vec<SilentTrack> {
+        let mut silent = self.silent_tracks();
+        if silent.is_empty() {
+            return silent;
+        }
+        let project = &self.project;
+        let rate = sample_rate.map(f64::from).unwrap_or(project.sample_rate);
+        let frame = |tick| project.tempo_map.ticks_to_samples(tick, rate).raw();
+        let mut cuts = ranges
+            .into_iter()
+            .map(|(start, end)| (frame(start.max_zero()), frame(end.max_zero())))
+            .filter(|(start, end)| start < end)
+            .collect::<Vec<_>>();
+        cuts.sort_unstable();
+        // Merge adjacent sections so each performed note needs just one lookup.
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in cuts {
+            if let Some(last) = spans.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                spans.push((start, end));
+            }
+        }
+        let overlaps = |start, end| {
+            let index = spans.partition_point(|&(_, stop)| stop <= start);
+            spans.get(index).is_some_and(|&(from, _)| from < end)
+        };
+        silent.retain(|warning| {
+            let Some(clips) = project
+                .track(warning.track)
+                .and_then(|track| track.kind.note_clips())
+            else {
+                return false;
+            };
+            clips.iter().filter(|clip| !clip.muted).any(|clip| {
+                if !overlaps(
+                    frame(clip.start),
+                    frame(clip.sounding_end()).saturating_add(1),
+                ) {
+                    return false;
+                }
+                // Never expand a clip beyond the renderer's event budget.
+                if clip.looped_note_instances().is_err() {
+                    return true;
+                }
+                clip.sounding_notes_with_meter(
+                    project.tempo_map.bpm_at(clip.start),
+                    project.signatures.clone(),
+                )
+                .any(|note| {
+                    let start = frame(clip.start + note.start);
+                    let end = frame(clip.start + note.end()).max(start.saturating_add(1));
+                    overlaps(start, end)
+                })
+            })
+        });
+        silent
+    }
+
     /// Presets selectable through the shipped General MIDI library, or an empty list when
     /// that library is unavailable. Other loaded SoundFonts are deliberately not included.
     pub fn general_midi_presets(&self) -> Vec<crate::prelude::SoundFontPreset> {

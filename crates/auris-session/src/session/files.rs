@@ -541,14 +541,54 @@ impl SaveJob {
         )
     }
 
+    /// Which entries can travel with a shared copy, in [Self::voice_bank_entries] order.
+    /// A bank is copied as a whole folder. Every track using that folder must agree,
+    /// even if two tracks name different entry files. Mismatched lists authorize nothing.
+    pub fn reviewed_voice_bank_entries(&self, checked: &[bool]) -> Vec<bool> {
+        if checked.len() != self.voice_banks.len() {
+            return vec![false; self.voice_banks.len()];
+        }
+        let mut folders = HashMap::new();
+        for (asset, &allow) in self.voice_banks.iter().zip(checked) {
+            if let Some(root) = asset.from.parent() {
+                *folders.entry(root).or_insert(true) &= allow;
+            }
+        }
+        self.voice_banks
+            .iter()
+            .map(|asset| {
+                asset
+                    .from
+                    .parent()
+                    .and_then(|root| folders.get(root))
+                    .copied()
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
+
     /// Like [Self::write_copy], but keep managed offline voices as relative references.
     /// Rendered audio, connection files and the workspace still follow Save As rules.
     pub fn write_copy_without_voice_banks(
-        mut self,
+        self,
         cancelled: &AtomicBool,
     ) -> Result<Option<SaveReport>, SessionError> {
-        for asset in self.voice_banks.drain(..) {
-            if let Some(voice) = self
+        self.write_copy_with_reviewed_voice_banks(&[], cancelled)
+    }
+
+    /// Copy only the complete model folders approved by [Self::reviewed_voice_bank_entries].
+    /// Omitted voices keep their project-relative paths and saved audio.
+    pub fn write_copy_with_reviewed_voice_banks(
+        mut self,
+        checked: &[bool],
+        cancelled: &AtomicBool,
+    ) -> Result<Option<SaveReport>, SessionError> {
+        let allowed = self.reviewed_voice_bank_entries(checked);
+        let banks = std::mem::take(&mut self.voice_banks);
+        for (asset, include) in banks.into_iter().zip(allowed) {
+            if include {
+                self.voice_banks.push(asset);
+            } else if let Some(voice) = self
                 .project
                 .track_mut(asset.track)
                 .and_then(|track| track.kind.as_singer_mut())
@@ -4175,6 +4215,82 @@ mod tests {
             live.singer_voice(track).unwrap().unwrap().path,
             AssetPath::external(scratch.join("First/Voice/dsconfig.yaml"))
         );
+    }
+
+    #[test]
+    fn shared_copy_requires_every_track_in_each_model_folder() {
+        let scratch = Scratch::new("selected-voice-banks");
+        let mut live = session();
+        let first = live
+            .save_as(&scratch.join("Original.auris"))
+            .unwrap()
+            .document;
+        let cancel = AtomicBool::new(false);
+        let mut paths = Vec::new();
+        for name in ["Shared", "Solo"] {
+            let source = scratch.join(name);
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("dsconfig.yaml"), name).unwrap();
+            std::fs::write(source.join("LICENSE"), name).unwrap();
+            let entry = crate::stage_project_voice_bank(&source, first.parent().unwrap(), &cancel)
+                .unwrap()
+                .unwrap()
+                .publish();
+            paths.push(AssetPath::inside(
+                entry.strip_prefix(first.parent().unwrap()).unwrap(),
+            ));
+        }
+        let mut tracks = Vec::new();
+        for (name, index) in [("Lead", 0), ("Harmony", 0), ("Solo", 1)] {
+            let track = live.add_singer_track(name);
+            live.project
+                .track_mut(track)
+                .unwrap()
+                .kind
+                .as_singer_mut()
+                .unwrap()
+                .voice = Some(auris_core::SingerVoice {
+                path: paths[index].clone(),
+                name: name.into(),
+                consonants: None,
+                levels: None,
+                speaker: None,
+            });
+            tracks.push((track, index));
+        }
+        live.save_in_place().unwrap();
+        let job = live.begin_save_as(&scratch.join("Selected.auris")).unwrap();
+        assert_eq!(job.reviewed_voice_bank_entries(&[true, true]), [false; 3]);
+        assert_eq!(job.reviewed_voice_bank_entries(&[true; 4]), [false; 3]);
+        assert_eq!(
+            job.reviewed_voice_bank_entries(&[true, true, false]),
+            [true, true, false]
+        );
+        let checks = [true, false, true];
+        assert_eq!(
+            job.reviewed_voice_bank_entries(&checks),
+            [false, false, true]
+        );
+        let saved = job
+            .write_copy_with_reviewed_voice_banks(&checks, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(saved.uncollected.is_empty());
+        let folder = saved.document.parent();
+        assert!(!paths[0].resolve(folder).unwrap().parent().unwrap().exists());
+        let included = paths[1].resolve(folder).unwrap();
+        assert_eq!(std::fs::read(&included).unwrap(), b"Solo");
+        assert_eq!(
+            std::fs::read(included.with_file_name("LICENSE")).unwrap(),
+            b"Solo"
+        );
+        let mut copy = session();
+        copy.open(&saved.document).unwrap();
+        for (id, index) in tracks {
+            assert_eq!(copy.singer_voice(id).unwrap().unwrap().path, paths[index]);
+            assert!(paths[index].resolve(first.parent()).unwrap().exists());
+        }
+        assert_eq!(live.path(), Some(first.as_path()));
     }
 
     #[test]

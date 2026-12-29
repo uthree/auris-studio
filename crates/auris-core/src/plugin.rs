@@ -543,6 +543,15 @@ pub trait Parameterized {
     }
 }
 
+/// Type-erased, immutable structural patch payload built off the audio thread and handed to an
+/// [`Instrument`] via [`Instrument::apply_runtime_patch`].
+///
+/// Instruments that store rich non-parameter state in [`PluginState::extra`] — modulation
+/// matrices, custom MSEG/LFO curves or wavetable selections — compile that state into an `Arc`
+/// snapshot on the UI thread and swap it atomically onto the audio thread without rebuilding the
+/// render graph or dropping memory inside the audio callback.
+pub type RuntimePatch = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
 /// A sound source driven by note events.
 ///
 /// Implement this to add a new software instrument. See `auris-synth` for worked examples.
@@ -551,6 +560,26 @@ pub trait Instrument: Parameterized + Send {
     /// Returning `None` leaves instruments without physical models unchanged.
     fn motion_monitor(&self) -> Option<std::sync::Arc<crate::motion::MotionMonitor>> {
         None
+    }
+    /// Optional reader for live synthesiser modulation telemetry, obtained before audio rendering.
+    /// Returning `None` leaves instruments without modular telemetry unchanged.
+    fn synth_monitor(&self) -> Option<std::sync::Arc<crate::synth_monitor::SynthMonitor>> {
+        None
+    }
+    /// Compiles `extra` (from [`PluginState::extra`]) into an immutable [`RuntimePatch`] off the
+    /// audio thread so it can be applied to a running instance without rebuilding the graph.
+    ///
+    /// Returns `None` when the instrument does not support live structural patches.
+    fn build_runtime_patch(&self, _extra: &serde_json::Value) -> Option<RuntimePatch> {
+        None
+    }
+    /// Swaps a pre-built [`RuntimePatch`] into the live instrument on the audio thread.
+    ///
+    /// Implementations must not allocate or drop the replaced patch here; return the previous
+    /// patch (or `patch` itself if incompatible) so the engine retires it off the audio thread.
+    #[must_use]
+    fn apply_runtime_patch(&mut self, patch: RuntimePatch) -> Option<RuntimePatch> {
+        Some(patch)
     }
     /// Identity and presentation metadata.
     fn descriptor(&self) -> PluginDescriptor;

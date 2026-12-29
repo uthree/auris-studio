@@ -94,8 +94,7 @@ impl ClipCurve {
     /// instruments.
     pub const EXPRESSION: ClipCurve = ClipCurve::Controller(crate::CC_EXPRESSION);
 
-    /// The sustain pedal: controller 64, which the pedal stage writes as well as lengthening
-    /// the notes it holds.
+    /// The sustain pedal: controller 64.
     pub const SUSTAIN: ClipCurve = ClipCurve::Controller(64);
 
     /// The controller number, when this is a controller rather than the bend or tension.

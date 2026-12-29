@@ -417,7 +417,7 @@ impl PianoRoll {
             CommentHost::Track(track),
             Ticks::ZERO,
             cursor,
-            format!("Track #{}", track.0),
+            format!("{} #{}", Key::Track.get(ui_language()), track.0),
         )];
         if let Some(id) = editor.roll_clip()
             && let Some((_, clip)) = editor.project().midi_clip(id)
@@ -431,7 +431,7 @@ impl PianoRoll {
                 CommentHost::Clip(id),
                 clip.start,
                 local,
-                format!("Clip #{}", id.0),
+                format!("{} #{}", Key::InspectorClip.get(ui_language()), id.0),
             ));
         }
         let position = |at| {

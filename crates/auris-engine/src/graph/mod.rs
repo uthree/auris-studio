@@ -439,6 +439,7 @@ impl RenderGraph {
                                     played.shape,
                                     &project.tempo_map,
                                     &project.signatures,
+                                    &project.harmony,
                                     sample_rate,
                                     &mut events,
                                 )
@@ -1109,6 +1110,20 @@ impl RenderGraph {
     pub fn set_instrument_param(&mut self, track: usize, param: ParamId, value: f32) {
         if let Some(track) = self.tracks.get_mut(track) {
             track.set_instrument_param(param, value);
+        }
+    }
+
+    /// Swaps a structural patch into a track's instrument, returning the replaced (or rejected)
+    /// patch so the caller can retire it off the audio thread.
+    #[must_use]
+    pub fn apply_instrument_patch(
+        &mut self,
+        track: usize,
+        patch: auris_core::RuntimePatch,
+    ) -> Option<auris_core::RuntimePatch> {
+        match self.tracks.get_mut(track) {
+            Some(track) => track.apply_runtime_patch(patch),
+            None => Some(patch),
         }
     }
 

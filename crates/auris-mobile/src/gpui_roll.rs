@@ -89,7 +89,8 @@ mod audio_process_ui;
 #[path = "gpui_export_progress.rs"]
 mod export_progress;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/audio_export_ui.rs"]
 mod audio_export_ui;
 
@@ -146,6 +147,10 @@ mod mixer;
 mod mixer_routing_ui;
 #[path = "gpui_performance.rs"]
 mod performance;
+#[path = "gpui_performance_chain.rs"]
+mod performance_chain;
+#[path = "../../auris-gpui/src/ui/performance_slots.rs"]
+mod performance_slots;
 #[cfg(target_os = "android")]
 #[path = "gpui_pins.rs"]
 mod pins;
@@ -167,16 +172,35 @@ mod audio;
 mod automation;
 #[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
 mod automation_geometry;
+#[path = "../../auris-gpui/src/ui/effect_view/cabinet_shape.rs"]
+mod cabinet_shape;
+use cabinet_ui::Drawing as CabinetGraph;
+#[path = "gpui_cabinet.rs"]
+mod cabinet_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
 mod colour_swatch;
 #[cfg(target_os = "android")]
 #[path = "gpui_drum_analysis.rs"]
 mod drum_analysis;
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[path = "gpui_echo.rs"]
+mod echo_ui;
 #[path = "gpui_envelope.rs"]
 mod envelope;
 #[path = "../../auris-gpui/src/ui/envelope_ui.rs"]
 mod envelope_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
+mod filter_plot;
+#[path = "gpui_filter.rs"]
+mod filter_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/frequency.rs"]
+mod frequency;
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[path = "gpui_grains.rs"]
+mod grains_ui;
 #[path = "../../auris-gpui/src/ui/graph_paint.rs"]
 mod graph_paint;
 #[path = "gpui_harmony.rs"]
@@ -185,6 +209,12 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
+mod motion;
+#[path = "gpui_motion.rs"]
+mod motion_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
@@ -197,10 +227,35 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[path = "gpui_resonance.rs"]
+mod resonance_ui;
+#[path = "../../auris-gpui/src/ui/resonant_shapes.rs"]
+mod resonant_shapes;
+#[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
+mod ring;
+#[path = "gpui_ring.rs"]
+mod ring_ui;
+#[path = "gpui_shaper.rs"]
+mod shaper_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+use crate::effect_picture;
+#[path = "gpui_spatial.rs"]
+mod spatial_ui;
+#[path = "gpui_stereo.rs"]
+mod stereo_ui;
+#[path = "gpui_transfer.rs"]
+mod transfer_ui;
 #[path = "gpui_tuning.rs"]
 mod tuning;
 #[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
 mod tuning_ui;
+#[path = "gpui_vibration.rs"]
+pub(crate) mod vibration;
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;
@@ -299,7 +354,8 @@ pub(super) mod sfx_designer_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_singer.rs"]
 mod singer;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/singer_labels.rs"]
 pub(crate) mod singer_labels;
 #[cfg(target_os = "android")]
@@ -375,6 +431,8 @@ pub(super) struct PianoRoll {
     pub(super) startup_open: bool,
     #[cfg(target_os = "android")]
     startup_from_editor: bool,
+    #[cfg(target_os = "android")]
+    startup_keys: startup::Selection,
     #[cfg(target_os = "android")]
     android_app: android_activity::AndroidApp,
     #[cfg(target_os = "android")]
@@ -475,6 +533,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     slider_axis: Option<controls::SliderAxis>,
     performance_added: Vec<(auris_session::prelude::ClipId, technique_choices::Technique)>,
+    chain: performance_chain::State,
     performance_preview: Option<performance::Preview>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
@@ -809,6 +868,8 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             startup_from_editor: false,
             #[cfg(target_os = "android")]
+            startup_keys: startup::Selection::default(),
+            #[cfg(target_os = "android")]
             android_app,
             #[cfg(target_os = "android")]
             back: back::Navigation::new(window, cx),
@@ -933,6 +994,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             slider_axis: None,
             performance_added: Vec::new(),
+            chain: Default::default(),
             performance_preview: None,
             parameter_preview: None,
             parameter_choice: None,
@@ -1067,6 +1129,7 @@ pub(crate) struct ConversationLayout {
     pub(crate) scroll_controls: bool,
     pub(crate) side_controls: bool,
     pub(crate) queue_height: crate::gpui::Pixels,
+    pub(crate) composer_limit: crate::gpui::Pixels,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1102,7 +1165,12 @@ impl ConversationLayout {
         let scroll_controls = height < px(640.) || body > px(18.);
         Self {
             scroll_controls,
-            side_controls: scroll_controls && width >= px(640.) && width > height,
+            // Width already excludes insets and padding. A 36% sidebar at 580 dp
+            // still leaves a phone-width conversation after the 8 dp gap.
+            side_controls: scroll_controls && width >= px(580.) && width > height,
+            // Cap the unfocused preview so long drafts and examples leave
+            // space for the conversation even in a short landscape window.
+            composer_limit: (height * 0.30).clamp(px(58.), px(104.)),
             queue_height: (height - px(616.)).clamp(px(112.), px(202.)),
         }
     }
@@ -1210,6 +1278,13 @@ fn conversation_layout_reserves_room_for_the_composer() {
     let landscape = layout(850., 330., 16.);
     assert!(landscape.scroll_controls && landscape.side_controls);
     assert_eq!(landscape.queue_height, px(112.));
+    // 640 x 280 with the safe area and panel margins removed.
+    assert!(layout(620., 196., 24.).side_controls);
+    assert_eq!(phone.composer_limit, px(104.));
+    assert!(layout(620., 196., 24.).composer_limit < px(60.));
+    assert_eq!(layout(385., 160., 24.).composer_limit, px(58.));
+    assert!(layout(580., 280., 24.).side_controls);
+    assert!(!layout(579., 280., 24.).side_controls);
     let split = layout(385., 360., 16.);
     assert!(split.scroll_controls && !split.side_controls);
     assert!(layout(412., 850., 24.).scroll_controls);
@@ -1243,6 +1318,16 @@ impl Render for PianoRoll {
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
+            let visible = self.panel == Panel::EffectParameters && self.audio.active();
+            #[cfg(target_os = "android")]
+            let visible = visible
+                && !self.startup_open
+                && !self.project_browser.open
+                && self.project_browser.about.is_none()
+                && !self.workshop.open
+                && self.settings_page.is_none()
+                && self.document_transfer.is_none();
+            editor.monitor_effect(self.effect_in_editor.filter(|_| visible));
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);
@@ -1409,7 +1494,11 @@ impl Render for PianoRoll {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]
-        if let Some(dialog) = self.render_video_dialog(cx) {
+        if let Some(dialog) = self.render_video_dialog(
+            window.viewport_size().height - top - bottom - px(24.),
+            window.rem_size(),
+            cx,
+        ) {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]
@@ -1427,6 +1516,12 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if let Some(page) = self.settings_page {
             return panel.child(self.render_settings(page, cx));
+        }
+        #[cfg(target_os = "android")]
+        if (self.panel == Panel::Agent || self.workshop.open)
+            && let Some(results) = self.live_search_results(cx)
+        {
+            return panel.child(results);
         }
         #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {

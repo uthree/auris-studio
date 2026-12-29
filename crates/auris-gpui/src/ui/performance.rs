@@ -382,6 +382,9 @@ impl AurisApp {
                         }),
                     )
                     .flex_shrink_0()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .tooltip(self.tip(
                         if enabled {
                             Key::MenuEnabled
@@ -436,6 +439,12 @@ impl AurisApp {
                 .min_w_0()
                 .gap_1()
                 .child(header);
+            if expanded && kind.is_none() {
+                for label in super::performance_slots::drum_contents(self.language(), slot) {
+                    slot_box =
+                        slot_box.child(div().pl_2().text_xs().whitespace_normal().child(label));
+                }
+            }
             if let Some(body) = inline_body {
                 slot_box = slot_box.child(
                     div()
@@ -537,7 +546,7 @@ impl AurisApp {
             return;
         };
         let next = adjusted_stack(&stack, dial, fraction, clip, self.clip_preset_family(clip));
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 
     /// Applies a performance dial drag, measured in pixels from where it began.
@@ -561,7 +570,7 @@ impl AurisApp {
             return;
         };
         let next = with_swing_grid(&stack, subdivision);
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 
     fn perform_stroke_menu(&self, anchor: Point<Pixels>, clip: ClipId) -> ContextMenu {
@@ -595,7 +604,7 @@ impl AurisApp {
             return;
         };
         let next = with_direction(&stack, direction);
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 }
 
@@ -611,11 +620,16 @@ mod tests {
             empty,
             PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
         ));
-        assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Pedal));
-        assert!(!offers_dial(
+        assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Legato));
+        assert!(offers_dial(
             PresetFamily::Guitar,
             empty,
-            PerformDial::Pedal
+            PerformDial::Legato
+        ));
+        assert!(!offers_dial(
+            PresetFamily::Drums,
+            empty,
+            PerformDial::Legato
         ));
         assert!(offers_dial(
             PresetFamily::Guitar,
@@ -762,7 +776,7 @@ mod tests {
                 0.7,
                 serde_json::json!({"articulation":0.7}),
             ),
-            (PerformDial::Pedal, 0.8, serde_json::json!({"pedal":0.8})),
+            (PerformDial::Legato, 0.8, serde_json::json!({"legato":0.8})),
             (
                 PerformDial::Pitch(PitchDial::Brightness),
                 0.4,
@@ -796,6 +810,55 @@ mod tests {
     }
     use crate::harness::{choose, click, drag, paint, with_a_clip};
     use gpui::{TestAppContext, point, px};
+
+    // Saved on Android 14 after moving an active Swing above a bypassed one.
+    #[gpui::test]
+    fn android_performance_chain_round_trip(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let document = root.path().join("Android.auris");
+        let original = include_bytes!("../../tests/fixtures/android-performance.auris");
+        std::fs::write(&document, original).unwrap();
+        let (app, cx) = crate::harness::open(cx);
+        app.update(cx, |this, cx| this.open_project_at(document.clone(), cx));
+        cx.run_until_parked();
+        let clip = ClipId(2);
+        app.update(cx, |this, _| {
+            assert_eq!(this.session.path(), Some(document.as_path()));
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(TrackId(1));
+            this.select_clip(Some(clip));
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(3000.0)));
+        paint(&app, cx);
+        click("perf-expand-1", cx);
+        click("perf-expand-2", cx);
+        paint(&app, cx);
+        click("perf-menu-1", cx);
+        paint(&app, cx);
+        choose(
+            &app,
+            cx,
+            &MenuCommand::MovePerformanceSlot {
+                clip,
+                slot: PerformanceSlotId(1),
+                delta: -1,
+            },
+        );
+        paint(&app, cx);
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        assert!(cx.debug_bounds("perf-slot-2-param-0").is_some());
+        app.update(cx, |this, _| this.session.save(&document).unwrap());
+        let chain = |bytes: &[u8]| {
+            let project: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            project["tracks"][0]["kind"]["clips"][0]["transforms"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let mut expected = chain(original);
+        expected.swap(0, 1);
+        assert_eq!(chain(&std::fs::read(document).unwrap()), expected);
+    }
 
     #[gpui::test]
     fn performance_detail_sections_show_their_disclosure_state(cx: &mut TestAppContext) {
@@ -851,6 +914,74 @@ mod tests {
             assert!(this.expanded_performance_slots.contains(&(clip, s1)));
             assert!(this.expanded_performance_slots.contains(&(clip, s2)));
         });
+    }
+
+    #[gpui::test]
+    fn toggling_slot_enabled_does_not_toggle_inline_expansion(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        let (slot, fx) = app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            let slot = this
+                .session
+                .add_performance_slot(clip, PerformanceKind::Ghost)
+                .unwrap();
+            let fx = this
+                .session
+                .add_effect(Some(track), "auris.fx.delay")
+                .unwrap();
+            (slot, fx)
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(3000.0)));
+        paint(&app, cx);
+
+        let perf_key = ((clip.0 as usize) << 16) ^ (slot.0 as usize);
+        let perf_enabled_sel: &'static str = Box::leak(
+            gpui::ElementId::from(("perf-enabled", perf_key))
+                .to_string()
+                .into_boxed_str(),
+        );
+        let fx_key = crate::ui::inspector::insert_element_key(Some(fx));
+        let fx_enabled_sel: &'static str = Box::leak(
+            gpui::ElementId::from(("fx-enabled", fx_key))
+                .to_string()
+                .into_boxed_str(),
+        );
+
+        // Collapsed performance slot: toggling enabled must not expand its details.
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_none());
+        click(perf_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let slots = this.session.clip_performance_slots(clip).unwrap();
+            assert!(!slots.iter().find(|s| s.id == slot).unwrap().enabled);
+            assert!(!this.expanded_performance_slots.contains(&(clip, slot)));
+        });
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_none());
+
+        // Expanded performance slot: toggling enabled must keep its details expanded.
+        click("perf-expand-1", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        click(perf_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let slots = this.session.clip_performance_slots(clip).unwrap();
+            assert!(slots.iter().find(|s| s.id == slot).unwrap().enabled);
+            assert!(this.expanded_performance_slots.contains(&(clip, slot)));
+        });
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+
+        // Collapsed effect slot: toggling enabled must not expand its details either.
+        assert!(cx.debug_bounds("fx-inline-param-0").is_none());
+        click(fx_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.effect_enabled(Some(track), fx), Some(false));
+            assert!(!this.expanded_effect_slots.contains(&fx));
+        });
+        assert!(cx.debug_bounds("fx-inline-param-0").is_none());
     }
 
     #[gpui::test]
@@ -1175,7 +1306,7 @@ mod tests {
         assert!(with_dial(&stack, PerformDial::Humanize, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Swing, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Gate, 1.0, 7).is_empty());
-        assert!(with_dial(&[], PerformDial::Pedal, 0.0, 7).is_empty());
+        assert!(with_dial(&[], PerformDial::Legato, 0.0, 7).is_empty());
     }
 
     #[test]
@@ -1243,6 +1374,20 @@ mod tests {
         assert_eq!(swing_grid(&pointed), Subdivision::Eighth);
         assert_eq!(swing_percent(&pointed), swing_percent(&stack));
         assert!(with_swing_grid(&[], Subdivision::Eighth).is_empty());
+    }
+
+    #[test]
+    fn quick_controls_edit_only_the_first_matching_processor() {
+        let swing = with_dial(&[], PerformDial::Swing, 0.6, 7);
+        let swing = with_swing_grid(&swing, Subdivision::Sixteenth);
+        let pair = [swing[0].clone(), swing[0].clone()];
+        let changed = with_swing_grid(&pair, Subdivision::Eighth);
+        assert_eq!(swing_grid(&changed), Subdivision::Eighth);
+        assert_eq!(changed[1], pair[1]);
+
+        let expression = with_dial(&[], PerformDial::Humanize, 0.6, 7);
+        let pair = [expression[0].clone(), expression[0].clone()];
+        assert_eq!(with_dial(&pair, PerformDial::Humanize, 0., 7), expression);
     }
 
     #[test]

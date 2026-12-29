@@ -165,6 +165,17 @@ impl RenderTrack {
             _ => None,
         }
     }
+
+    /// Reader for the live instrument's optional synthesiser modulation telemetry.
+    /// Call while the graph is owned by the building thread, before handing it to audio.
+    pub fn synth_monitor(&self) -> Option<Arc<auris_core::synth_monitor::SynthMonitor>> {
+        match &self.source {
+            RenderSource::Instrument { instrument, .. } | RenderSource::Sung { instrument, .. } => {
+                instrument.synth_monitor()
+            }
+            _ => None,
+        }
+    }
     /// The track's mixer strip.
     pub fn strip(&self) -> &RenderStrip {
         &self.strip
@@ -283,6 +294,21 @@ impl RenderTrack {
             &mut self.source
         {
             instrument.set_param(param, value);
+        }
+    }
+
+    /// Swaps a compiled structural patch into the track's instrument, returning whatever needs
+    /// to be retired off the audio thread.
+    #[must_use]
+    pub fn apply_runtime_patch(
+        &mut self,
+        patch: auris_core::RuntimePatch,
+    ) -> Option<auris_core::RuntimePatch> {
+        match &mut self.source {
+            RenderSource::Instrument { instrument, .. } | RenderSource::Sung { instrument, .. } => {
+                instrument.apply_runtime_patch(patch)
+            }
+            _ => Some(patch),
         }
     }
 

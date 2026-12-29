@@ -22,6 +22,8 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     pub(super) recent: Option<Vec<ProjectEntry>>,
     recent_from_library: bool,
+    recent_index: usize,
+    recent_scroll: crate::gpui::ScrollHandle,
     selected: Option<String>,
     confirm_delete: bool,
     confirm_input: Option<String>,
@@ -40,6 +42,7 @@ enum NameAction {
     Create,
     SaveAs,
     Rename(String),
+    Restore(String),
 }
 
 impl PianoRoll {
@@ -220,6 +223,8 @@ impl PianoRoll {
                 view.show_projects(cx);
             }
             view.project_browser.recent_from_library = from_library;
+            view.project_browser.recent_index = 0;
+            view.project_browser.recent_scroll = Default::default();
             view.project_browser.recent = Some(entries);
             Ok(())
         });
@@ -235,10 +240,54 @@ impl PianoRoll {
         }
     }
 
+    fn recent_key(
+        &mut self,
+        event: &crate::gpui::KeyDownEvent,
+        window: &mut crate::gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.roll_focus.is_focused(window) || self.document_transfer.is_some() {
+            return;
+        }
+        let browser = &mut self.project_browser;
+        let Some(entries) = browser.recent.as_ref() else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if let Some(next) = super::startup::navigation::next(
+            browser.recent_index,
+            entries.len(),
+            key,
+            mods.shift,
+            mods.number_of_modifiers(),
+        ) {
+            browser.recent_index = next;
+            browser.recent_scroll.scroll_to_item(next);
+        } else if !event.is_held && mods.number_of_modifiers() == 0 {
+            match key {
+                "escape" => self.leave_recent(cx),
+                "enter" => {
+                    let Some(entry) = entries.get(browser.recent_index) else {
+                        return;
+                    };
+                    let id = entry.id().to_owned();
+                    self.open_library_entry(&id, cx);
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn render_recent(&self, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
         let lang = ui_language();
         let list = div()
             .id("recent-list")
+            .track_scroll(&self.project_browser.recent_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -248,7 +297,7 @@ impl PianoRoll {
             .when(entries.is_empty(), |list| {
                 list.child(Key::ChooseRecentEmpty.get(lang))
             })
-            .children(entries.iter().map(|entry| {
+            .children(entries.iter().enumerate().map(|(index, entry)| {
                 let id = entry.id().to_owned();
                 let open = self
                     .editor
@@ -260,11 +309,21 @@ impl PianoRoll {
                     entry.name().to_owned()
                 };
                 button(format!("recent-{id}"), label)
+                    .border_2()
+                    .border_color(crate::gpui::rgba(
+                        if self.project_browser.recent_index == index {
+                            (palette().accent << 8) | 0xff
+                        } else {
+                            0
+                        },
+                    ))
                     .flex_none()
                     .min_h(px(44.))
                     .on_click(cx.listener(move |view, _, _, cx| view.open_library_entry(&id, cx)))
             }));
         div()
+            .track_focus(&self.roll_focus)
+            .on_key_down(cx.listener(Self::recent_key))
             .flex()
             .flex_col()
             .flex_1()
@@ -724,14 +783,11 @@ impl PianoRoll {
         let actions = div().flex().flex_wrap().gap(px(6.));
         if self.project_browser.deleted {
             let id = id.to_owned();
+            let name = name.to_owned();
             return row.child(actions.child(
                 button("project-restore", Key::HistoryRestore.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
-                        view.report_project_operation(cx, |view, _| {
-                            view.project_library()?.restore(&id)?;
-                            view.project_browser.selected = None;
-                            Ok(())
-                        });
+                        view.try_project_name(NameAction::Restore(id.clone()), &name, cx);
                     }),
                 ),
             ));
@@ -988,29 +1044,67 @@ impl PianoRoll {
     }
 
     fn ask_project_name(&mut self, action: NameAction, initial: &str, cx: &mut Context<Self>) {
+        self.prompt_project_name(action, initial, None, cx);
+    }
+
+    fn prompt_project_name(
+        &mut self,
+        action: NameAction,
+        initial: &str,
+        issue: Option<crate::projects::NameIssue>,
+        cx: &mut Context<Self>,
+    ) {
         let title = match action {
-            NameAction::Create => auris_i18n::Key::CmdNewProject,
+            NameAction::Create => Key::CmdNewProject,
             NameAction::SaveAs => Key::CmdSaveAs,
-            NameAction::Rename(_) => auris_i18n::Key::MobileRenameProject,
+            NameAction::Rename(_) => Key::MobileRenameProject,
+            NameAction::Restore(_) => Key::MobileRestoreProjectAs,
         };
+        let title = crate::gpui_text_input::DialogTitle::new(|lang| {
+            let mut label = title.get(lang).to_owned();
+            if let Some(issue) = issue {
+                label.push('\n');
+                label.push_str(issue.key().get(lang));
+            }
+            label
+        });
         self.request_text(
             title,
             initial,
             move |view, name, cx| {
-                view.report_project_operation(cx, |view, cx| {
-                    view.apply_project_name(action, name, cx)
-                });
+                view.try_project_name(action, name, cx);
             },
             cx,
         );
     }
 
+    fn try_project_name(&mut self, action: NameAction, name: &str, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            if let Err(error) = view.apply_project_name(&action, name, cx) {
+                if let Some(issue) = error.downcast_ref::<crate::projects::NameIssue>() {
+                    view.prompt_project_name(action, name, Some(*issue), cx);
+                } else {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        });
+    }
+
     fn apply_project_name(
         &mut self,
-        action: NameAction,
+        action: &NameAction,
         name: &str,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        // Check before stopping playback or saving the current document. The library
+        // still checks again when reserving the destination.
+        let name = match action {
+            NameAction::Create | NameAction::SaveAs => {
+                self.project_library()?.available_name(name, None)?
+            }
+            NameAction::Rename(_) | NameAction::Restore(_) => name,
+        };
         match action {
             NameAction::Create => {
                 self.prepare_project_switch()?;
@@ -1042,11 +1136,15 @@ impl PianoRoll {
                     );
                 }
             }
+            NameAction::Restore(id) => {
+                self.project_library()?.restore(id, Some(name))?;
+                self.project_browser.selected = None;
+            }
             NameAction::Rename(id) => {
                 let library = self.projects.as_ref().ok_or(
                     auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
                 )?;
-                library.rename(&id, name, self.editor.as_mut().ok())?;
+                library.rename(id, name, self.editor.as_mut().ok())?;
             }
         }
         Ok(())
@@ -1190,6 +1288,7 @@ impl PianoRoll {
         self.versions = Default::default();
         self.envelope_drag = None;
         self.performance_added.clear();
+        self.chain = Default::default();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;

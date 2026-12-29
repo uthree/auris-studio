@@ -23,6 +23,136 @@ pub(crate) enum AudioExportTarget {
     Sections,
 }
 
+/// Read long export notes without moving the selection or changing any options.
+pub(super) fn scroll_export(scroll: &gpui::ScrollHandle, key: &str) -> bool {
+    use gpui::px;
+    let mut offset = scroll.offset();
+    let page = scroll.bounds().size.height * 0.85;
+    let line = page.min(px(36.));
+    #[cfg(target_os = "android")]
+    let limit = scroll.max_offset().y;
+    #[cfg(not(target_os = "android"))]
+    let limit = scroll.max_offset().height;
+    offset.y = match key {
+        "home" => px(0.),
+        "end" => -limit,
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "up" => offset.y + line,
+        "down" => offset.y - line,
+        _ => return false,
+    }
+    .clamp(-limit, px(0.));
+    scroll.set_offset(offset);
+    true
+}
+
+/// One keyboard-selectable choice in the audio export dialog, in visual Tab order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum ExportDialogControl {
+    Format(AudioExportFormat),
+    Depth(WavBitDepth),
+    Rate(Option<u32>),
+    Bitrate(Mp3Bitrate),
+    VorbisQuality(VorbisQuality),
+    Dither,
+    IntroLoop,
+    TrimSilence,
+    Mono,
+    Normalize(auris_session::ExportNormalize),
+}
+
+/// Whether the export dialog offers trimming, the mono fold and normalisation for `target`.
+///
+/// Every target but stems: a stem trimmed or normalised on its own no longer lines up with, or
+/// balances against, the others, which is the whole of what stems are for.
+pub(super) fn export_dialog_shapes(target: AudioExportTarget) -> bool {
+    !matches!(target, AudioExportTarget::Stems)
+}
+
+pub(super) fn export_dialog_controls(
+    target: AudioExportTarget,
+    settings: ExportPreferences,
+    intro_loop: Option<bool>,
+    project_rate: f64,
+) -> Vec<ExportDialogControl> {
+    let offers_loop = target.offers_intro_loop(settings.format);
+    let mut controls = Vec::from(FORMATS.map(ExportDialogControl::Format));
+    controls.extend(
+        depths(settings.format)
+            .iter()
+            .copied()
+            .map(ExportDialogControl::Depth),
+    );
+    controls.extend(
+        rates(settings, project_rate)
+            .into_iter()
+            .map(ExportDialogControl::Rate),
+    );
+    match settings.format {
+        AudioExportFormat::Mp3 => {
+            controls.extend(MP3_BITRATES.map(ExportDialogControl::Bitrate));
+        }
+        AudioExportFormat::Ogg => {
+            controls.extend(VORBIS_QUALITIES.map(ExportDialogControl::VorbisQuality));
+        }
+        _ if settings.dither_applies() => controls.push(ExportDialogControl::Dither),
+        _ => {}
+    }
+    if export_dialog_shapes(target) {
+        // Disabled buttons take no focus: the loop when the song does not loop, the trim when
+        // the loop is on.
+        if offers_loop && intro_loop.is_some() {
+            controls.push(ExportDialogControl::IntroLoop);
+        }
+        if !(offers_loop && intro_loop == Some(true)) {
+            controls.push(ExportDialogControl::TrimSilence);
+        }
+        controls.push(ExportDialogControl::Mono);
+        controls.extend(
+            auris_session::ExportNormalize::CHOICES
+                .into_iter()
+                .map(ExportDialogControl::Normalize),
+        );
+    }
+    controls
+}
+
+impl ExportDialogControl {
+    /// Update the tentative settings only. The caller commits them on confirmation.
+    pub(super) fn apply(
+        self,
+        settings: &mut ExportPreferences,
+        intro_loop: Option<&mut bool>,
+        project_rate: f64,
+    ) {
+        match self {
+            ExportDialogControl::Format(format) => {
+                settings.format = format;
+                settings.normalize_for_project_rate(project_rate);
+            }
+            ExportDialogControl::Depth(depth) => settings.bit_depth = depth,
+            ExportDialogControl::Rate(rate) => settings.sample_rate = rate,
+            ExportDialogControl::Bitrate(bitrate) => settings.mp3_bitrate = bitrate,
+            ExportDialogControl::VorbisQuality(quality) => settings.vorbis_quality = quality,
+            ExportDialogControl::Dither if settings.dither_applies() => {
+                settings.dither = !settings.dither;
+            }
+            ExportDialogControl::Dither => {}
+            ExportDialogControl::IntroLoop => {
+                if let Some(on) = intro_loop {
+                    *on = !*on;
+                }
+            }
+            ExportDialogControl::TrimSilence => {
+                settings.trim_silence = !settings.trim_silence;
+            }
+            ExportDialogControl::Mono => settings.mono = !settings.mono,
+            ExportDialogControl::Normalize(normalize) => settings.normalize = normalize,
+        }
+    }
+}
+
 /// Write a mix or cycle to the destination chosen by the frontend.
 /// Stream plain exports and preserve the exact lead-in of looped deliveries.
 pub(super) fn render_audio_file(
@@ -243,6 +373,37 @@ fn export_tracks(
                 || !track.mixer.mute && solo.as_ref().is_none_or(|heard| heard[index]))
             .then_some(track)
         })
+}
+
+impl AudioExportTarget {
+    /// Match the export's routing, just as the credit review does. A solo can
+    /// exclude a missing instrument from a mix, but never from separate stems.
+    pub(crate) fn silent_tracks(
+        self,
+        session: &auris_session::Session,
+        sample_rate: Option<u32>,
+    ) -> Vec<auris_session::prelude::SilentTrack> {
+        let project = session.project();
+        let mut silent = match self {
+            Self::Mix | Self::Stems => session.silent_tracks(),
+            Self::Cycle => session.silent_tracks_in_ranges(project.loop_region, sample_rate),
+            Self::Sections => session.silent_tracks_in_ranges(
+                project
+                    .sections
+                    .spans_in(auris_session::prelude::Ticks::ZERO, project.end_tick())
+                    .into_iter()
+                    .map(|span| (span.start, span.end)),
+                sample_rate,
+            ),
+        };
+        if !silent.is_empty() && self != Self::Stems && project.has_solo() {
+            let included: std::collections::HashSet<_> = export_tracks(project, Some(self))
+                .map(|track| track.id)
+                .collect();
+            silent.retain(|track| included.contains(&track.track));
+        }
+        silent
+    }
 }
 
 fn credit_tracks(
@@ -740,6 +901,40 @@ mod tests {
     };
 
     #[test]
+    fn export_controls_follow_format_changes_and_remember_the_loop_choice() {
+        use super::{
+            AudioExportFormat as Format, ExportDialogControl as Control, ExportPreferences,
+            WavBitDepth, export_dialog_controls,
+        };
+        let mut settings = ExportPreferences {
+            format: Format::Wav,
+            bit_depth: WavBitDepth::Float32,
+            ..Default::default()
+        };
+        let mut looping = false;
+        let controls = |settings, looping| {
+            export_dialog_controls(
+                super::AudioExportTarget::Mix,
+                settings,
+                Some(looping),
+                96_000.,
+            )
+        };
+        assert!(!controls(settings, looping).contains(&Control::Dither));
+        Control::IntroLoop.apply(&mut settings, Some(&mut looping), 96_000.);
+        assert!(!controls(settings, looping).contains(&Control::TrimSilence));
+        Control::Format(Format::Flac).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert_eq!(settings.bit_depth, WavBitDepth::Int24);
+        assert!(controls(settings, looping).contains(&Control::TrimSilence));
+        Control::Format(Format::Mp3).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert_eq!(settings.sample_rate, Some(44_100));
+        assert!(!controls(settings, looping).contains(&Control::IntroLoop));
+        Control::Format(Format::Ogg).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert!(looping);
+        assert!(!controls(settings, looping).contains(&Control::TrimSilence));
+    }
+
+    #[test]
     fn intro_loop_is_only_available_for_wav_and_ogg_mixes() {
         use super::AudioExportFormat::{Ogg, Wav};
         use AudioExportTarget::{Cycle, Mix, Sections, Stems};
@@ -1207,6 +1402,82 @@ VOICEVOX:Old voice"
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn export_warnings_follow_chased_notes_repeats_and_unnamed_gaps() {
+        use super::AudioExportTarget::{Cycle, Mix, Sections, Stems};
+        use auris_session::{
+            Session, SessionOptions,
+            prelude::{Note, SAMPLER_ID, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let bar = Ticks::QUARTER * 4;
+        let track = session.add_instrument_track("Missing", SAMPLER_ID).unwrap();
+        let clip = session
+            .add_midi_clip(track, "Offset", bar, bar * 4)
+            .unwrap();
+        session.add_note(clip, Note::new(60, bar, bar * 2)).unwrap();
+        // The note sounds on [2, 4), then on [6, 7) in the truncated repeat.
+        session.set_clip_loop(clip, bar * 6).unwrap();
+        for (start, end, count) in [(0, 2, 0), (3, 4, 1), (4, 6, 0), (6, 7, 1), (7, 8, 0)] {
+            session.set_loop_region(bar * start, bar * end);
+            assert_eq!(
+                Cycle.silent_tracks(&session, Some(44_100)).len(),
+                count,
+                "{start}..{end}"
+            );
+        }
+        session.set_section(Ticks::ZERO, Some("A".into()));
+        session.set_section(bar * 2, None);
+        session.set_section(bar * 4, Some("B".into()));
+        session.set_section(bar * 6, None);
+        assert!(Sections.silent_tracks(&session, None).is_empty());
+        assert_eq!(Mix.silent_tracks(&session, None).len(), 1);
+        assert_eq!(Stems.silent_tracks(&session, None).len(), 1);
+        session.set_section(bar * 3, Some("C".into()));
+        assert_eq!(Sections.silent_tracks(&session, None).len(), 1);
+        session.set_clip_muted(clip, true).unwrap();
+        assert!(Sections.silent_tracks(&session, None).is_empty());
+    }
+
+    #[test]
+    fn export_warnings_follow_solo_routing_but_stems_ignore_solo() {
+        use super::AudioExportTarget::{Cycle, Mix, Sections, Stems};
+        use auris_session::{
+            Session, SessionOptions,
+            prelude::{Destination, Note, SAMPLER_ID, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let bus = session.add_bus_track("Group");
+        let inside = session.add_instrument_track("Inside", SAMPLER_ID).unwrap();
+        let outside = session.add_instrument_track("Outside", SAMPLER_ID).unwrap();
+        session
+            .set_track_output(inside, Destination::Bus(bus))
+            .unwrap();
+        for id in [inside, outside] {
+            let clip = session
+                .add_midi_clip(id, "Test", Ticks::ZERO, Ticks::QUARTER)
+                .unwrap();
+            session
+                .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+                .unwrap();
+        }
+        session.set_loop_region(Ticks::ZERO, Ticks::QUARTER);
+        session.set_section(Ticks::ZERO, Some("Intro".into()));
+        assert_eq!(Mix.silent_tracks(&session, None).len(), 2);
+        session.set_track_solo(bus, true).unwrap();
+        for target in [Mix, Cycle, Sections] {
+            let warnings = target.silent_tracks(&session, None);
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].track, inside);
+        }
+        assert_eq!(Stems.silent_tracks(&session, None).len(), 2);
+        session.set_track_mute(inside, true).unwrap();
+        assert!(Mix.silent_tracks(&session, None).is_empty());
+        let stems = Stems.silent_tracks(&session, None);
+        assert_eq!(stems.len(), 1);
+        assert_eq!(stems[0].track, outside);
     }
 
     #[test]

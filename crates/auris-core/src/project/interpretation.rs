@@ -10,11 +10,8 @@
 //!   sounds a few milliseconds ahead of the rest.
 //! * `articulate` reads each written-legato connection: steps overlap, leaps breathe and a
 //!   repeated key is lifted before it is struck again.
-//! * `pedal` holds a sustain pedal through each harmony and changes it where the harmony
-//!   changes, the harmony being what the clip itself plays. It does so twice over: it carries
-//!   each release on to the change, which every instrument hears, and `pedal_points` writes the
-//!   pedal itself as controller 64, which an instrument with dampers hears as dampers lifted
-//!   from every string, not only from the keys that were played.
+//! * `legato` extends each note's release toward the next onset, filling gaps and rests
+//!   without shortening notes that already overlap or generating CC64 messages.
 //!
 //! The rules are the KTH rule system's high-loud, duration-contrast and final-ritard rules and
 //! piano melody lead. The level and lift constants are measured on MAESTRO's piano performances
@@ -23,12 +20,9 @@
 //! sizes.
 
 use super::performance::{chords, milliseconds};
-use super::{CurvePoint, Note, PerformanceContext};
+use super::{Note, PerformanceContext};
 use crate::Ticks;
 use serde::{Deserialize, Serialize};
-
-/// Longest time the harmonic pedal holds past a written release: one whole note.
-const PEDAL_MAX_TICKS: i64 = 4 * crate::time::TICKS_PER_QUARTER;
 
 /// Deterministic score-reading performance: melodic contour, chord voicing, contextual
 /// articulation and pitch-register balance, evaluated in that order
@@ -126,10 +120,6 @@ const LEAP_GAP_MS: f32 = 30.0;
 /// touch of detached repeats. Only written-legato repeats are lifted here, matched to the most
 /// legato quarter of each pianist's lifts, 86 ms, at 0.61; half the written note always stays.
 const REPEAT_GAP_MS: f32 = 140.0;
-
-/// How long after a pedal change the dampers fall on what the old pedal held, in milliseconds.
-/// The change is a legato pedal: lifted as the new harmony is struck, so the two touch.
-const PEDAL_LIFT_MS: f32 = 30.0;
 
 /// Groups of chord indices (into `groups`) that form one phrase: attacks separated by no more
 /// than a quarter note of silence, the split the phrase arch uses.
@@ -355,6 +345,7 @@ mod tests {
             length: Ticks(3840 * 4),
             signatures,
             dynamics: &[],
+            harmony: None,
         }
     }
 
@@ -506,56 +497,17 @@ mod tests {
 }
 
 /// The bit set of pitch classes among `group`'s notes.
-fn classes(notes: &[Note], group: &[usize]) -> u16 {
-    group
-        .iter()
-        .fold(0, |set, &i| set | 1 << (notes[i].pitch % 12))
-}
-
-/// Where the pedal changes: the index of each chord group that begins a new pedal.
+/// Extends each note's release toward the next onset, filling gaps and rests.
 ///
-/// The harmony is read from what the clip plays, so a clip needs no chord track to be pedalled
-/// and an imported performance is pedalled from its own notes. A pedal holds a bass and the
-/// pitch classes its chords have struck; a chord bringing a class the pedal does not hold, or a
-/// different bass, changes it, and so does any note under the bass. A single note above the bass
-/// never does — that is a melody over the harmony, which a pedal is meant to blur.
-fn pedal_changes(notes: &[Note], groups: &[Vec<usize>]) -> Vec<usize> {
-    let mut changes = Vec::new();
-    let mut bass = u8::MAX;
-    let mut held = 0_u16;
-    for (g, group) in groups.iter().enumerate() {
-        let low = group.iter().map(|&i| notes[i].pitch).min().unwrap_or(0);
-        let struck = classes(notes, group);
-        let change = g == 0
-            || low < bass
-            || (group.len() >= 2 && (low % 12 != bass % 12 || struck & !held != 0));
-        if change {
-            changes.push(g);
-            bass = low;
-            held = if group.len() >= 2 {
-                struck
-            } else {
-                1 << (low % 12)
-            };
-        } else if group.len() >= 2 {
-            held |= struck;
-        }
-    }
-    changes
-}
-
-/// Holds every note on to the next pedal change, the way a pianist pedals through a harmony.
-///
-/// A note stops where the same key is struck again, no later than a whole note past its own
-/// release, and at the content window's end. `amount` is how much of the way to the change the
-/// release is carried, so a half pedal blurs half as far; notes already held across the change
-/// are left alone.
-pub(super) fn pedal(notes: &mut [Note], amount: f32, context: PerformanceContext<'_>) {
+/// Chords share an onset group and extend together toward the following onset group.
+/// Notes that already reach or overlap the next onset are left untouched, repeated pitches
+/// stop no later than the next strike of the same key, and the final group has no following
+/// onset so its written releases stay as written.
+pub(super) fn legato(notes: &mut [Note], amount: f32, context: PerformanceContext<'_>) {
     let amount = amount.clamp(0.0, 1.0);
-    if amount <= 0.0 {
+    if amount <= 0.0 || notes.len() < 2 {
         return;
     }
-    let lift = milliseconds(PEDAL_LIFT_MS, context.bpm);
     let mut order: Vec<_> = (0..notes.len()).collect();
     order.sort_by_key(|&i| (notes[i].pitch, notes[i].start));
     let mut next_strike = vec![None; notes.len()];
@@ -566,24 +518,19 @@ pub(super) fn pedal(notes: &mut [Note], amount: f32, context: PerformanceContext
         }
     }
     let groups = chords(notes);
-    let changes = pedal_changes(notes, &groups);
     let mut ends = Vec::new();
-    for (k, &first) in changes.iter().enumerate() {
-        let next = changes.get(k + 1).copied();
-        let release = next.map_or(context.length, |next| notes[groups[next][0]].start + lift);
-        for group in &groups[first..next.unwrap_or(groups.len())] {
-            for &i in group {
-                let end = notes[i].end();
-                let mut target = release
-                    .min(end + Ticks(PEDAL_MAX_TICKS))
-                    .min(context.length);
-                if let Some(strike) = next_strike[i] {
-                    target = target.min(strike);
-                }
-                if target > end {
-                    let carried = ((target - end).raw() as f32 * amount).round() as i64;
-                    ends.push((i, end + Ticks(carried)));
-                }
+    for pair in groups.windows(2) {
+        let (here, next) = (&pair[0], &pair[1]);
+        let next_start = notes[next[0]].start;
+        for &i in here {
+            let end = notes[i].end();
+            let mut target = next_start.min(context.length);
+            if let Some(strike) = next_strike[i] {
+                target = target.min(strike);
+            }
+            if target > end {
+                let carried = ((target - end).raw() as f32 * amount).round() as i64;
+                ends.push((i, end + Ticks(carried)));
             }
         }
     }
@@ -592,73 +539,8 @@ pub(super) fn pedal(notes: &mut [Note], amount: f32, context: PerformanceContext
     }
 }
 
-/// The sustain pedal the pedal stage plays, as controller 64 over `span`, read from `notes` as
-/// that stage sees them.
-///
-/// It goes down as the first harmony sounds and is changed as a legato pedal: up when the old
-/// harmony's notes are let go, the same moment `pedal` ends them, and down again once their
-/// dampers have fallen. `amount` is how far down it goes, so a half-pedalled clip is half
-/// pedalled on an instrument that reads the depth.
-pub(super) fn pedal_points(notes: &[Note], amount: f32, bpm: f64, span: Ticks) -> Vec<CurvePoint> {
-    let amount = amount.clamp(0.0, 1.0);
-    let mut points = vec![CurvePoint {
-        at: Ticks::ZERO,
-        value: 0.0,
-    }];
-    if amount <= 0.0 || notes.is_empty() {
-        return points;
-    }
-    let lift = milliseconds(PEDAL_LIFT_MS, bpm);
-    let groups = chords(notes);
-    let mut steps = Vec::new();
-    for (k, g) in pedal_changes(notes, &groups).into_iter().enumerate() {
-        let at = notes[groups[g][0]].start + lift;
-        if k == 0 {
-            steps.push((at, amount));
-        } else {
-            steps.extend([(at, 0.0), (at + lift, amount)]);
-        }
-    }
-    // And up for good where `pedal` lets the last notes go: a whole note past the last release.
-    if let Some(last) = notes.iter().map(Note::end).max() {
-        let up = last + Ticks(PEDAL_MAX_TICKS);
-        if steps.last().is_some_and(|(at, _)| *at < up) {
-            steps.push((up, 0.0));
-        }
-    }
-    let mut now = 0.0;
-    for (at, value) in steps {
-        let last = points.last().map_or(Ticks::ZERO, |point| point.at);
-        if at >= span {
-            break;
-        }
-        if at <= last {
-            // Two changes closer than the pedal can move: the later stands.
-            if let Some(point) = points.last_mut() {
-                point.value = value;
-            }
-        } else {
-            if at - Ticks(1) > last {
-                points.push(CurvePoint {
-                    at: at - Ticks(1),
-                    value: now,
-                });
-            }
-            points.push(CurvePoint { at, value });
-        }
-        now = value;
-    }
-    if points.last().is_some_and(|point| point.at < span) {
-        points.push(CurvePoint {
-            at: span,
-            value: now,
-        });
-    }
-    points
-}
-
 #[cfg(test)]
-mod pedal_tests {
+mod legato_tests {
     use super::*;
     use crate::time::SignatureMap;
 
@@ -674,102 +556,47 @@ mod pedal_tests {
             length: Ticks(3840 * 4),
             signatures,
             dynamics: &[],
+            harmony: None,
         }
     }
 
     #[test]
-    fn the_pedal_holds_through_a_harmony_and_changes_with_it() {
+    fn legato_fills_gaps_and_rests_to_the_next_onset_and_keeps_the_last_group() {
         let signatures = SignatureMap::default();
-        // A C major chord, a melody passing tone and a return to C, then F major.
+        // Two notes separated by a long rest (3 beats), then a chord, then a final note.
         let mut notes = vec![
-            n(48, 0, 480),
-            n(64, 0, 480),
-            n(67, 0, 480),
-            n(74, 960, 480), // D above the bass: a melody note, held in the pedal
-            n(72, 1920, 480),
-            n(53, 3840, 480), // F in the bass: a change
-            n(69, 3840, 480),
+            n(60, 0, 480),
+            n(64, 1920, 480),
+            n(67, 1920, 240),
             n(72, 3840, 480),
         ];
-        pedal(&mut notes, 1.0, with(&signatures));
-        // Everything in the C pedal rings until 30 ms (58 ticks) after the F chord, except the
-        // top C, whose key the F chord strikes again.
-        for note in &notes[..4] {
-            assert_eq!(note.end(), Ticks(3840 + 58), "{note:?}");
-        }
-        assert_eq!(notes[4].end(), Ticks(3840));
-        // The last pedal holds a whole note past each release, inside the clip.
-        assert_eq!(notes[5].end(), Ticks(4320 + 3840));
-        assert!(notes.iter().all(|note| note.start.raw() % 480 == 0));
+        legato(&mut notes, 1.0, with(&signatures));
+        assert_eq!(notes[0].end(), Ticks(1920));
+        assert_eq!(notes[1].end(), Ticks(3840));
+        assert_eq!(notes[2].end(), Ticks(3840));
+        // The last group has no following onset and keeps its written release.
+        assert_eq!(notes[3].end(), Ticks(3840 + 480));
     }
 
     #[test]
-    fn the_pedal_is_written_down_through_a_harmony_and_changed_with_it() {
-        let notes = vec![
-            n(48, 0, 480),
-            n(64, 0, 480),
-            n(67, 0, 480),
-            n(74, 960, 480),
-            n(72, 1920, 480),
-            n(53, 3840, 480),
-            n(69, 3840, 480),
-            n(72, 3840, 480),
-        ];
-        let points = pedal_points(&notes, 1.0, 120.0, Ticks(3840 * 4));
-        let at = |tick: i64| super::super::curve_at(&points, Ticks(tick));
-        // Down 30 ms (58 ticks) after the C chord, through the melody note.
-        assert_eq!(at(0), 0.0);
-        assert_eq!(at(58), 1.0);
-        assert_eq!(at(1920), 1.0);
-        // Up as the C pedal's notes are let go, 58 ticks after the F chord, and down again
-        // once their dampers have fallen.
-        assert_eq!(at(3840 + 57), 1.0);
-        assert_eq!(at(3840 + 58), 0.0);
-        assert_eq!(at(3840 + 115), 0.0);
-        assert_eq!(at(3840 + 116), 1.0);
-        // Up for good a whole note past the last release, as the notes end.
-        assert_eq!(at(4320 + 3840 - 1), 1.0);
-        assert_eq!(at(4320 + 3840), 0.0);
-        assert!(points.windows(2).all(|pair| pair[0].at < pair[1].at));
-        // Half a pedal is half way down.
-        let half = pedal_points(&notes, 0.5, 120.0, Ticks(3840 * 4));
-        assert_eq!(super::super::curve_at(&half, Ticks(1920)), 0.5);
-    }
-
-    #[test]
-    fn a_chord_with_a_new_class_changes_the_pedal_and_repeats_are_damped() {
-        let signatures = SignatureMap::default();
-        let mut notes = vec![
-            n(48, 0, 240),
-            n(64, 0, 240),
-            n(48, 960, 240), // same bass, same classes: no change, but the keys return
-            n(64, 960, 240),
-            n(48, 1920, 240), // same bass, a new class (A): a change
-            n(69, 1920, 240),
-        ];
-        pedal(&mut notes, 1.0, with(&signatures));
-        // The first chord's keys are struck again at 960, so they stop there.
-        assert_eq!(notes[0].end(), Ticks(960));
-        assert_eq!(notes[1].end(), Ticks(960));
-        assert_eq!(notes[2].end(), Ticks(1920));
-        assert_eq!(notes[3].end(), Ticks(1920 + 58));
-    }
-
-    #[test]
-    fn a_half_pedal_carries_half_the_way_and_zero_is_as_written() {
+    fn legato_preserves_already_overlapping_notes_and_respects_amount() {
         let signatures = SignatureMap::default();
         let written = vec![
-            n(48, 0, 480),
-            n(55, 0, 480),
-            n(50, 1920, 480),
-            n(57, 1920, 480),
+            n(60, 0, 480),
+            n(64, 1920, 2400), // already overlaps the next onset at 3840
+            n(67, 3840, 480),
         ];
-        let mut notes = written.clone();
-        pedal(&mut notes, 0.0, with(&signatures));
-        assert_eq!(notes, written);
-        pedal(&mut notes, 0.5, with(&signatures));
-        // Half of the 1440 + 58 ticks between the release and the lift, rounded.
-        assert_eq!(notes[0].end(), Ticks(480 + 749));
+        let mut zero = written.clone();
+        legato(&mut zero, 0.0, with(&signatures));
+        assert_eq!(zero, written);
+
+        let mut half = written.clone();
+        legato(&mut half, 0.5, with(&signatures));
+        // Half of the 1440-tick gap between 480 and 1920.
+        assert_eq!(half[0].end(), Ticks(480 + 720));
+        // Overlapping note is not shortened.
+        assert_eq!(half[1].end(), Ticks(1920 + 2400));
+        assert_eq!(half[2].end(), Ticks(3840 + 480));
     }
 
     #[test]

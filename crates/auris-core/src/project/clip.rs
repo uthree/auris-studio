@@ -189,6 +189,21 @@ fn stage_note_bound(notes: u128, transform: &super::NoteTransform, length: Ticks
             let slots = (length.raw().max(0) as u128).div_ceil(step) + 1;
             notes.saturating_mul(slots.saturating_add(1))
         }
+        super::NoteTransform::Harmonize { settings } if settings.keep_original => {
+            notes.saturating_mul(2)
+        }
+        super::NoteTransform::Arpeggiate { settings } => {
+            if notes == 0 {
+                return 0;
+            }
+            let step = settings.rate.ticks().raw().max(1) as u128;
+            (length.raw().max(0) as u128).div_ceil(step).max(1)
+        }
+        super::NoteTransform::NoteRepeat { settings } => {
+            let step = settings.rate.ticks().raw().max(1) as u128;
+            let slots = (length.raw().max(0) as u128).div_ceil(step).max(1);
+            notes.saturating_mul(slots)
+        }
         _ => notes,
     }
 }
@@ -580,12 +595,26 @@ impl MidiClip {
 
     /// The performed notes using the project's meter for brush placement.
     ///
-    /// Playback and export use this entry point; [`Self::sounding_notes`] assumes 4/4.
-    /// A meter is owned by the iterator so callers need not extend a temporary's lifetime.
+    /// Callers with access to the project's [`Harmony`](crate::harmony::Harmony) should prefer
+    /// [`Self::sounding_notes_with_harmony`] so harmonic stages such as `Harmonize` follow the
+    /// song's key and chord progression. [`Self::sounding_notes`] assumes 4/4 and no harmony.
     pub fn sounding_notes_with_meter(
         &self,
         bpm: f64,
         signatures: SignatureMap,
+    ) -> impl Iterator<Item = Note> + '_ {
+        self.sounding_notes_with_harmony(bpm, signatures, None)
+    }
+
+    /// The performed notes using the project's meter and optional harmony timeline.
+    ///
+    /// Playback, export, and preview use this entry point. Both maps are owned by the iterator
+    /// so callers need not extend temporary lifetimes.
+    pub fn sounding_notes_with_harmony(
+        &self,
+        bpm: f64,
+        signatures: SignatureMap,
+        harmony: Option<crate::harmony::Harmony>,
     ) -> impl Iterator<Item = Note> + '_ {
         let active = self.active_transforms();
         loop_passes(self.length, self.loop_end)
@@ -601,6 +630,7 @@ impl MidiClip {
                         length: self.length,
                         signatures: &signatures,
                         dynamics: &self.dynamics,
+                        harmony: harmony.as_ref(),
                     },
                 )
                 .into_iter()

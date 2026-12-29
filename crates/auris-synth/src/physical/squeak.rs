@@ -127,6 +127,8 @@ impl Grain {
 /// One fingertip sliding off a wound string.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Squeak {
+    fade: f32,
+    fade_step: f32,
     /// How far through the slide, from zero to one.
     at: f32,
     /// What one sample adds to `at`; zero when no slide has been begun.
@@ -166,12 +168,19 @@ impl Squeak {
     ) {
         *self = Self {
             at: 0.0,
+            fade: 1.0,
+            fade_step: 0.0,
             step: 1.0 / (seconds * rate).max(1.0),
             peak: speed / winding / rate,
             level,
             grain: Grain::seeded(seed, rate, winding),
             pan,
         };
+    }
+
+    /// Fade the previous shift as the pick meets the next string.
+    pub(super) fn damp(&mut self, rate: f32) {
+        self.fade_step = 1.0 / (0.002 * rate).max(1.0);
     }
 
     /// Stops any slide at once.
@@ -186,10 +195,15 @@ impl Squeak {
         }
         let at = self.at;
         self.at += self.step;
+        self.fade -= self.fade_step;
+        if self.fade <= 0.0 {
+            self.step = 0.0;
+            return 0.0;
+        }
         // The hand speeds up for two thirds of the way and stops short as the finger comes
         // down: s²(1 - s), which is 4/27 at its top.
         let speed = 6.75 * at * at * (1.0 - at);
-        self.grain.next(self.peak * speed, self.level * speed)
+        self.grain.next(self.peak * speed, self.level * speed) * self.fade
     }
 }
 

@@ -114,10 +114,15 @@ fn open_surface(app: WeakEntity<AurisApp>, surface: Surface, cx: &mut App) {
             let pictured = app
                 .plugin_window
                 .is_some_and(|editor| match editor.subject {
-                    PluginSubject::Instrument(track) => app.session.has_instrument_motion(track),
+                    PluginSubject::Instrument(track) => {
+                        app.session.has_instrument_motion(track)
+                            || app.session.has_synth_telemetry(track)
+                    }
                     subject => app.effect_picture(subject).is_some(),
                 });
-            if pictured {
+            if app.is_prism_open().is_some() {
+                size(px(1160.), px(780.))
+            } else if pictured {
                 size(px(1080.), px(760.))
             } else {
                 size(px(500.), px(650.))
