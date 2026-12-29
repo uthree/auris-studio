@@ -15,6 +15,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Studio -and $Gpui) {
+    throw 'Choose either -Studio or -Gpui.'
+}
 if ($PSBoundParameters.ContainsKey('EmulatorOnnxRuntime')) {
     if (!$Gpui -or $Release -or $Abi -ne 'x86_64') {
         throw 'Emulator ONNX Runtime requires an x86_64 GPUI debug APK.'
@@ -22,9 +25,6 @@ if ($PSBoundParameters.ContainsKey('EmulatorOnnxRuntime')) {
     if (!$EmulatorOnnxRuntime -or !(Test-Path -LiteralPath $EmulatorOnnxRuntime -PathType Leaf)) {
         throw 'Specify the x86_64 libonnxruntime.so file.'
     }
-}
-if ($Studio -and $Gpui) {
-    throw 'Choose either -Studio or -Gpui.'
 }
 if ($Vst3Plugin.Count -and !$Gpui) {
     throw 'Packaged VST3 libraries require -Gpui.'
