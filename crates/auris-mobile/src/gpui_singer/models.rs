@@ -73,7 +73,7 @@ impl PianoRoll {
         let lang = ui_language();
         let library = &self.singer.library;
         if !library.bundled {
-            return panel.child(Key::MobileNoCore.get(lang));
+            return panel.child(access.status(Key::MobileNoCore));
         }
         let action = |id: &'static str, key: Key, job: Action| {
             let label = key.get(lang);
@@ -145,7 +145,7 @@ impl PianoRoll {
             ));
         if !library.dictionary {
             if library.repair_dictionary {
-                panel = panel.child(Key::MobileVvmRepair.get(lang));
+                panel = panel.child(access.status(Key::MobileVvmRepair));
             }
             panel = panel
                 .child(action(
@@ -167,7 +167,7 @@ impl PianoRoll {
                         .is_file()
                 })
             {
-                panel = panel.child(Key::MobileCoreAvailable.get(lang));
+                panel = panel.child(access.status(Key::MobileCoreAvailable));
             }
         }
         if !library
@@ -237,16 +237,16 @@ impl PianoRoll {
         let lang = ui_language();
         let mut panel = div().flex().flex_col().gap(px(12.)).child("VOICEVOX CORE");
         if tr.cancelled() {
-            panel = panel.child(Key::SingerCancelling.get(lang));
+            panel = panel.child(access.status(Key::SingerCancelling));
         } else if total > 0 && done == total {
-            panel = panel.child(Key::VoiceSetupRegisteringVoice.get(lang));
+            panel = panel.child(access.status(Key::VoiceSetupRegisteringVoice));
         } else {
             panel = panel
-                .child(format!(
+                .child(access.progress(format!(
                     "{:.1} / {:.1} MB",
                     done as f64 / 1e6,
                     total as f64 / 1e6
-                ))
+                )))
                 .child(control(
                     Some(&access),
                     button("core-cancel-download", Key::Cancel.get(lang)).min_h(px(44.)),

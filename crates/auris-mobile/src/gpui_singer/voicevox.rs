@@ -188,7 +188,10 @@ impl Setup {
             })
             .when(track.is_some(), |pane| pane.child(close(cx)));
         if let Some(label) = self.pending {
-            return pane.child(label.get(ui_language()));
+            return match access {
+                Some(frame) => pane.child(frame.status(label)),
+                None => pane.child(label.get(ui_language())),
+            };
         }
         let pane = pane
             .when(self.draft.url != "voicevox://local", |pane| {

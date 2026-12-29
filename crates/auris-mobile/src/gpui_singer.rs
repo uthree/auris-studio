@@ -2170,21 +2170,25 @@ impl PianoRoll {
             .w_full()
             .max_w(px(640.))
             .gap(px(12.))
-            .children(self.message.clone().map(super::panel_message));
+            .children(
+                self.message
+                    .clone()
+                    .map(|msg| access.message(super::panel_message(msg.clone()), msg.to_string())),
+            );
         if let Some(key) = self.document_transfer {
-            return content.child(key.get(lang));
+            return content.child(access.status(key));
         }
         if let Some(form) = &self.singer.settings_form {
             return content.child(form.render(Some(access), cx));
         }
         if self.singer.work.is_some() {
-            return content.child(Key::MobileVoiceBusy.get(lang));
+            return content.child(access.status(Key::MobileVoiceBusy));
         }
         let content = content
             .child(Key::VoicevoxConnectionHeading.get(lang))
             .child(Key::VoicevoxConnectionNote.get(lang))
             .when(self.singer.connections.is_empty(), |p| {
-                p.child(Key::VoicevoxConnectionsNone.get(lang))
+                p.child(access.status(Key::VoicevoxConnectionsNone))
             })
             .children(
                 self.singer

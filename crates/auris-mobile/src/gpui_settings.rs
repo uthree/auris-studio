@@ -156,7 +156,9 @@ impl PianoRoll {
             }
             return finish(
                 frame
-                    .children(self.agent.status_text())
+                    .children(self.agent.status_text().map(|text| {
+                        access.message(div().id("agent-settings-status").child(text.clone()), text)
+                    }))
                     .child(self.agent_settings_rows(cx)),
             );
         }

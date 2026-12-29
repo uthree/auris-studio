@@ -163,7 +163,35 @@ pub(super) struct Frame {
     nodes: Rc<RefCell<Vec<serde_json::Value>>>,
 }
 
+// Message IDs stay stable as text changes. Buttons occupy lower ranges.
+const TEXT_BASE: usize = 6 << 28;
+const MESSAGE: usize = TEXT_BASE;
+const PROGRESS: usize = TEXT_BASE + 1;
+
 impl Frame {
+    pub(super) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
+        self.mark(element, MESSAGE, label, false)
+    }
+
+    pub(super) fn status(&self, key: auris_i18n::Key) -> Stateful<Div> {
+        let label = key.get(super::ui_language());
+        self.mark(
+            crate::gpui::div().id(("status", key as usize)).child(label),
+            TEXT_BASE + 2 + key as usize,
+            label.to_owned(),
+            false,
+        )
+    }
+
+    pub(super) fn progress(&self, label: String) -> Stateful<Div> {
+        self.mark(
+            crate::gpui::div().id("core-progress").child(label.clone()),
+            PROGRESS,
+            label,
+            false,
+        )
+    }
+
     pub(super) fn mark(
         &self,
         button: Stateful<Div>,
@@ -205,7 +233,9 @@ impl Frame {
                         physical(visible.origin.y),
                         physical(visible.size.width),
                         physical(visible.size.height),
-                        selected
+                        selected,
+                        id >= TEXT_BASE,
+                        id == MESSAGE
                     ]));
                 },
             )

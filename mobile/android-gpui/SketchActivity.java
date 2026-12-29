@@ -1986,15 +1986,22 @@ public final class SketchActivity extends NativeActivity {
 
     // GPUI handles ordinary touches. These transparent peers supply Android's
     // accessibility tree with the clipped bounds and labels of the same controls.
-    private final class AccessibleButton extends android.view.View {
+    private final class AccessiblePeer extends android.view.View {
         final long token;
         final int action;
 
-        AccessibleButton(long token, int action) {
+        final boolean textOnly;
+
+        AccessiblePeer(long token, int action, boolean textOnly, boolean live) {
             super(SketchActivity.this);
             this.token = token;
             this.action = action;
+            this.textOnly = textOnly;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+            if (textOnly) {
+                if (live) setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+                return;
+            }
             setOnClickListener(v -> {
                 if (accessTokenForScreen == token && accessLayer != null && isShown()) {
                     activateAccessibleControl(token, action);
@@ -2003,7 +2010,7 @@ public final class SketchActivity extends NativeActivity {
         }
 
         @Override public CharSequence getAccessibilityClassName() {
-            return Button.class.getName();
+            return textOnly ? android.widget.TextView.class.getName() : Button.class.getName();
         }
 
         @Override public void onInitializeAccessibilityNodeInfo(
@@ -2073,17 +2080,20 @@ public final class SketchActivity extends NativeActivity {
                 for (int i = 0; i < nodes.length(); i++) {
                     org.json.JSONArray node = nodes.getJSONArray(i);
                     int action = node.getInt(0);
-                    AccessibleButton peer = null;
+                    AccessiblePeer peer = null;
                     for (int j = 0; j < accessLayer.getChildCount(); j++) {
-                        AccessibleButton candidate = (AccessibleButton) accessLayer.getChildAt(j);
+                        AccessiblePeer candidate = (AccessiblePeer) accessLayer.getChildAt(j);
                         if (candidate.action == action) peer = candidate;
                     }
                     if (peer == null) {
-                        peer = new AccessibleButton(token, action);
+                        peer = new AccessiblePeer(token, action, node.getBoolean(7), node.getBoolean(8));
                         accessLayer.addView(peer);
                     }
                     peer.setTag(Boolean.TRUE);
-                    peer.setContentDescription(node.getString(1));
+                    String label = node.getString(1);
+                    if (!android.text.TextUtils.equals(label, peer.getContentDescription())) {
+                        peer.setContentDescription(label);
+                    }
                     peer.setSelected(node.getBoolean(6));
                     FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(
                         node.getInt(4), node.getInt(5));
