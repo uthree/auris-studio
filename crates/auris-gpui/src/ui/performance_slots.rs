@@ -2,6 +2,13 @@
 use auris_i18n::{Key, Language};
 use auris_session::prelude::*;
 
+/// The same explanation for desktop hover and touch disclosure.
+pub(crate) fn parameter_help(language: Language, descriptor: &ParamDescriptor) -> Option<String> {
+    (!descriptor.description.is_empty()).then(|| {
+        auris_i18n::audio::parameter_description(&descriptor.description, language).to_owned()
+    })
+}
+
 /// Pitch, harmoniser and arpeggiator processing are unavailable for drum clips.
 pub(crate) fn available(is_drum: bool) -> impl Iterator<Item = PerformanceKind> {
     PerformanceKind::ALL.iter().copied().filter(move |kind| {
