@@ -148,14 +148,23 @@ impl PianoRoll {
             |_| String::new(),
             |editor| {
                 let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
-                let position = format_position(at, editor.signatures());
-                #[cfg(target_os = "android")]
-                if let Some(chord) = auris_session::prelude::Chord::identify(self.midi.pitches()) {
-                    return format!("{position}  {}", chord.name_in(editor.harmony().key_at(at)));
-                }
-                position
+                format_position(at, editor.signatures())
             },
         )
+    }
+
+    fn live_chord_label(&self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        {
+            let editor = self.editor.as_ref().ok()?;
+            let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
+            let chord = auris_session::prelude::Chord::identify(self.midi.pitches())?;
+            Some(chord.name_in(editor.harmony().key_at(at)))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            None
+        }
     }
 
     pub(super) fn transport_readout(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -163,6 +172,8 @@ impl PianoRoll {
             Key::MobileCountBeat
                 .get(ui_language())
                 .replace("{beat}", &self.count_in_beats.to_string())
+        } else if let Some(chord) = self.live_chord_label() {
+            format!("{}  {chord}", self.position_label())
         } else {
             self.position_label()
         };
