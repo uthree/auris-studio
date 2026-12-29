@@ -3,6 +3,8 @@ use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 #[path = "../../auris-gpui/src/ui/singer_artwork.rs"]
 mod artwork;
+#[path = "../../auris-gpui/src/settings_window/voice_banks.rs"]
+mod voice_banks;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -199,6 +201,7 @@ pub(super) struct SingerPanel {
     #[cfg(target_os = "android")]
     library: models::Library,
     connections: Vec<auris_session::VoicevoxSetup>,
+    banks: voice_banks::Banks,
     settings_form: Option<Box<voicevox::Setup>>,
     settings_bank: Option<Box<Menu>>,
     menu: Menu,
@@ -2162,36 +2165,35 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         self.refresh_models();
         use auris_session::library::{VoiceSourceKind, voice_source_kind};
-        self.singer.connections = self
+        let entries = self
             .project_library()
-            .map(|library| {
-                installed_voices_in(&[library.voices_directory()])
-                    .into_iter()
-                    .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
-                    .filter(|(_, path)| {
-                        #[cfg(target_os = "android")]
-                        {
-                            path.file_name()
-                                .is_none_or(|n| n != auris_session::voice_setup::CORE_CONNECTION)
-                        }
-                        #[cfg(not(target_os = "android"))]
-                        {
-                            let _ = path;
-                            true
-                        }
-                    })
-                    .filter_map(|(_, path)| {
-                        auris_session::voice_setup::read_voicevox_setup(&path).ok()
-                    })
-                    .collect()
-            })
+            .map(|library| installed_voices_in(&[library.voices_directory()]))
             .unwrap_or_default();
+        self.singer.banks = voice_banks::Banks::from_entries(&entries);
+        self.singer.connections = entries
+            .into_iter()
+            .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
+            .filter(|(_, path)| {
+                #[cfg(target_os = "android")]
+                {
+                    path.file_name()
+                        .is_none_or(|n| n != auris_session::voice_setup::CORE_CONNECTION)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = path;
+                    true
+                }
+            })
+            .filter_map(|(_, path)| auris_session::voice_setup::read_voicevox_setup(&path).ok())
+            .collect();
     }
 
     fn finish_bank_setup(&mut self, saved: bool) {
         self.message = None;
         if self.singer.settings_bank.take().is_some() {
             if saved {
+                self.refresh_connections();
                 self.message = Some(Key::MobileBankSaved.get(ui_language()).into());
             }
         } else {
@@ -2245,7 +2247,10 @@ impl PianoRoll {
         }
         let content =
             content
-                .child(Key::VoicevoxConnectionHeading.get(lang))
+                .child(format!(
+                    "VOICEVOX · {}",
+                    Key::VoicevoxConnectionHeading.get(lang)
+                ))
                 .child(Key::VoicevoxConnectionNote.get(lang))
                 .when(self.singer.connections.is_empty(), |p| {
                     p.child(Key::VoicevoxConnectionsNone.get(lang))
@@ -2271,30 +2276,34 @@ impl PianoRoll {
                 );
         #[cfg(target_os = "android")]
         let content = self.model_controls(content, cx);
-        content.children(
-            [
-                (
-                    "settings-diff",
-                    Key::BrowserSetupDiffSinger,
-                    ImportMode::Diff,
-                ),
-                (
-                    "settings-leap",
-                    Key::BrowserSetupLeapSinger,
-                    ImportMode::Leap,
-                ),
-            ]
-            .map(|(id, key, mode)| {
-                button(id, key.get(lang))
-                    .h_auto()
-                    .min_h(px(44.))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Err(error) = view.pick_voice_folder(None, mode, cx) {
-                            view.report_singer_error(error, cx);
-                        }
-                    }))
-            }),
-        )
+        content
+            .child(Key::SingingLocalBackends.get(lang))
+            .child(Key::SingingLocalBackendsNote.get(lang))
+            .child(self.singer.banks.summary(lang))
+            .children(
+                [
+                    (
+                        "settings-diff",
+                        Key::BrowserSetupDiffSinger,
+                        ImportMode::Diff,
+                    ),
+                    (
+                        "settings-leap",
+                        Key::BrowserSetupLeapSinger,
+                        ImportMode::Leap,
+                    ),
+                ]
+                .map(|(id, key, mode)| {
+                    button(id, key.get(lang))
+                        .h_auto()
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Err(error) = view.pick_voice_folder(None, mode, cx) {
+                                view.report_singer_error(error, cx);
+                            }
+                        }))
+                }),
+            )
     }
 }
 
