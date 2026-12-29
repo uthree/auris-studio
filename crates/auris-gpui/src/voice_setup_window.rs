@@ -549,8 +549,8 @@ impl VoiceSetupWindow {
                 id,
                 styles,
                 selected,
-                120.,
-                |style, active| {
+                Some(120.),
+                |_, style, active| {
                     let chosen = style.clone();
                     let style_id = style.id;
                     button(
