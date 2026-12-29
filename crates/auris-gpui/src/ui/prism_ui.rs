@@ -113,45 +113,8 @@ const MSEG_PRESETS: [(MsegPreset, &str); 8] = [
     (MsegPreset::Pump, "Pump"),
 ];
 
-/// Common modulation targets presented when cycling target keys in the Mod Matrix.
-const COMMON_MOD_TARGETS: &[&str] = &[
-    "filter1_cutoff",
-    "filter1_resonance",
-    "filter1_morph",
-    "filter1_drive",
-    "filter2_cutoff",
-    "filter2_resonance",
-    "filter2_morph",
-    "osc1_position",
-    "osc1_warp",
-    "osc1_spec_warp",
-    "osc1_detune",
-    "osc1_fine",
-    "osc1_pan",
-    "osc1_level",
-    "osc2_position",
-    "osc2_warp",
-    "osc2_spec_warp",
-    "osc2_level",
-    "osc3_position",
-    "osc3_warp",
-    "osc3_level",
-    "sub_level",
-    "noise_level",
-    "lfo1_rate",
-    "lfo2_rate",
-    "fx_dist_drive",
-    "fx_dist_mix",
-    "fx_dim_mix",
-    "fx_phaser_center",
-    "fx_phaser_mix",
-    "fx_flanger_depth",
-    "fx_chorus_mix",
-    "fx_delay_mix",
-    "fx_reverb_mix",
-    "fx_ott_depth",
-    "level",
-];
+#[path = "prism_matrix.rs"]
+mod prism_matrix;
 
 #[path = "prism_fx.rs"]
 mod prism_fx;
@@ -1670,6 +1633,9 @@ impl AurisApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use auris_session::prism::MatrixEdit;
+        use prism_matrix::Cell;
+        let revision = self.session.revision();
         let can_add = patch.modulations.len() < MAX_MOD_ROUTES;
         Card::new()
             .flex()
@@ -1698,15 +1664,11 @@ impl AurisApp {
                                 if !can_add {
                                     return;
                                 }
-                                let mut next = this.session.prism_patch(track);
-                                if next.modulations.len() < MAX_MOD_ROUTES {
-                                    next.modulations.push(ModRoute::new(
-                                        ModSource::Lfo1,
-                                        "filter1_cutoff",
-                                        0.35,
-                                    ));
-                                    let _ = this.session.set_prism_patch(track, &next);
-                                }
+                                let _ = this.session.edit_prism_matrix(
+                                    track,
+                                    revision,
+                                    MatrixEdit::Add,
+                                );
                                 cx.notify();
                             }),
                         )
@@ -1720,221 +1682,84 @@ impl AurisApp {
                         .color(TextColor::Muted),
                 )
             })
-            .children(patch.modulations.iter().enumerate().map(|(idx, route)| {
-                let target_label = by_key
-                    .get(&route.target)
-                    .map(|d| self.param_label(&d.name))
-                    .unwrap_or_else(|| route.target.clone());
-                let live_out: f32 = frame
-                    .and_then(|f| f.mod_outputs.get(idx).copied())
-                    .unwrap_or(0.0);
-                let bipolar = route.bipolar;
-                let bypass = route.bypass;
-                let amt_pct = (route.amount * 100.0).round() as i32;
-                let aux_text = route
-                    .aux_source
-                    .map(|s| s.short_label().to_string())
-                    .unwrap_or_else(|| self.t(Key::PrismModNone).to_string());
-
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .p_1p5()
-                    .rounded_sm()
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(Badge::new(format!("#{}", idx + 1)))
-                    // Source cycle button
-                    .child(
-                        button(
-                            SharedString::from(format!("prism-mod-src-row-{idx}")),
-                            route.source.label(),
-                            ButtonStyle::Normal,
-                            false,
-                            theme.accent_soft,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                let mut next = this.session.prism_patch(track);
-                                if let Some(r) = next.modulations.get_mut(idx) {
-                                    let cur = r.source.index();
-                                    r.source = ModSource::ALL[(cur + 1) % ModSource::COUNT];
-                                    let _ = this.session.set_prism_patch(track, &next);
-                                }
-                                cx.notify();
-                            }),
+            .children(
+                prism_matrix::rows(
+                    &patch.modulations,
+                    frame.map_or(&[][..], |f| &f.mod_outputs[..]),
+                    |key| by_key.get(key).map(|d| self.param_label(&d.name)),
+                )
+                .map(|(idx, route, target_label, live_out)| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .p_1p5()
+                        .rounded_sm()
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(Badge::new(format!("#{}", idx + 1)))
+                        .children(
+                            prism_matrix::cells(idx, route, target_label, self.language)
+                                .into_iter()
+                                .map(|cell| match cell {
+                                    Cell::Arrow => Label::new("→")
+                                        .size(TextSize::XSmall)
+                                        .color(TextColor::Muted)
+                                        .into_any_element(),
+                                    Cell::Depth(text) => div()
+                                        .w(px(52.))
+                                        .text_xs()
+                                        .text_color(theme.text)
+                                        .child(text)
+                                        .into_any_element(),
+                                    Cell::Meter => div()
+                                        .w(px(46.))
+                                        .h(px(6.))
+                                        .rounded_sm()
+                                        .bg(theme.surface_raised)
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(live_out.abs().clamp(0., 1.)))
+                                                .bg(theme.accent),
+                                        )
+                                        .into_any_element(),
+                                    Cell::Control {
+                                        id,
+                                        label,
+                                        edit,
+                                        active,
+                                        quiet,
+                                    } => button(
+                                        SharedString::from(id.clone()),
+                                        label,
+                                        if quiet {
+                                            ButtonStyle::Ghost
+                                        } else {
+                                            ButtonStyle::Normal
+                                        },
+                                        active,
+                                        if matches!(edit, MatrixEdit::Bypass(_)) {
+                                            theme.accent
+                                        } else {
+                                            theme.accent_soft
+                                        },
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            let _ = this
+                                                .session
+                                                .edit_prism_matrix(track, revision, edit);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(move || id.clone())
+                                    .into_any_element(),
+                                }),
                         )
-                        .debug_selector(move || format!("prism-mod-src-row-{idx}")),
-                    )
-                    .child(
-                        Label::new("→")
-                            .size(TextSize::XSmall)
-                            .color(TextColor::Muted),
-                    )
-                    // Target cycle button
-                    .child(
-                        button(
-                            SharedString::from(format!("prism-mod-tgt-row-{idx}")),
-                            target_label,
-                            ButtonStyle::Normal,
-                            false,
-                            theme.accent_soft,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                let mut next = this.session.prism_patch(track);
-                                if let Some(r) = next.modulations.get_mut(idx) {
-                                    let pos = COMMON_MOD_TARGETS
-                                        .iter()
-                                        .position(|&k| k == r.target)
-                                        .unwrap_or(0);
-                                    r.target = COMMON_MOD_TARGETS
-                                        [(pos + 1) % COMMON_MOD_TARGETS.len()]
-                                    .to_string();
-                                    let _ = this.session.set_prism_patch(track, &next);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("prism-mod-tgt-row-{idx}")),
-                    )
-                    // Depth - / value / +
-                    .child(button(
-                        SharedString::from(format!("prism-mod-dec-{idx}")),
-                        "−",
-                        ButtonStyle::Ghost,
-                        false,
-                        theme.accent_soft,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let mut next = this.session.prism_patch(track);
-                            if let Some(r) = next.modulations.get_mut(idx) {
-                                r.amount = (r.amount - 0.1).clamp(-1.0, 1.0);
-                                let _ = this.session.set_prism_patch(track, &next);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .w(px(52.0))
-                            .text_xs()
-                            .text_color(theme.text)
-                            .child(format!("{amt_pct:+}%")),
-                    )
-                    .child(button(
-                        SharedString::from(format!("prism-mod-inc-{idx}")),
-                        "+",
-                        ButtonStyle::Ghost,
-                        false,
-                        theme.accent_soft,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let mut next = this.session.prism_patch(track);
-                            if let Some(r) = next.modulations.get_mut(idx) {
-                                r.amount = (r.amount + 0.1).clamp(-1.0, 1.0);
-                                let _ = this.session.set_prism_patch(track, &next);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    // Bipolar toggle
-                    .child(button(
-                        SharedString::from(format!("prism-mod-bi-{idx}")),
-                        self.t(if bipolar {
-                            Key::PrismModBipolar
-                        } else {
-                            Key::PrismModUnipolar
-                        }),
-                        ButtonStyle::Normal,
-                        bipolar,
-                        theme.accent_soft,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let mut next = this.session.prism_patch(track);
-                            if let Some(r) = next.modulations.get_mut(idx) {
-                                r.bipolar = !r.bipolar;
-                                let _ = this.session.set_prism_patch(track, &next);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    // Aux source cycle
-                    .child(button(
-                        SharedString::from(format!("prism-mod-aux-{idx}")),
-                        format!("{}: {aux_text}", self.t(Key::PrismModAux)),
-                        ButtonStyle::Ghost,
-                        route.aux_source.is_some(),
-                        theme.accent_soft,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let mut next = this.session.prism_patch(track);
-                            if let Some(r) = next.modulations.get_mut(idx) {
-                                r.aux_source = match r.aux_source {
-                                    None => Some(ModSource::ModWheel),
-                                    Some(ModSource::ModWheel) => Some(ModSource::Macro1),
-                                    Some(ModSource::Macro1) => Some(ModSource::Velocity),
-                                    Some(ModSource::Velocity) => Some(ModSource::Expression),
-                                    _ => None,
-                                };
-                                let _ = this.session.set_prism_patch(track, &next);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    // Live meter pill
-                    .child(
-                        div()
-                            .w(px(46.0))
-                            .h(px(6.0))
-                            .rounded_sm()
-                            .bg(theme.surface_raised)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(live_out.abs().clamp(0.0, 1.0)))
-                                    .bg(theme.accent),
-                            ),
-                    )
-                    // Bypass toggle
-                    .child(button(
-                        SharedString::from(format!("prism-mod-byp-{idx}")),
-                        self.t(if bypass { Key::ValueOff } else { Key::ValueOn }),
-                        ButtonStyle::Normal,
-                        !bypass,
-                        theme.accent,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let mut next = this.session.prism_patch(track);
-                            if let Some(r) = next.modulations.get_mut(idx) {
-                                r.bypass = !r.bypass;
-                                let _ = this.session.set_prism_patch(track, &next);
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    // Delete button
-                    .child(
-                        button(
-                            SharedString::from(format!("prism-mod-del-{idx}")),
-                            "×",
-                            ButtonStyle::Ghost,
-                            false,
-                            theme.accent_soft,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                let mut next = this.session.prism_patch(track);
-                                if idx < next.modulations.len() {
-                                    next.modulations.remove(idx);
-                                    let _ = this.session.set_prism_patch(track, &next);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("prism-mod-del-{idx}")),
-                    )
-            }))
+                }),
+            )
             .into_any_element()
     }
 

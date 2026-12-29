@@ -2790,6 +2790,26 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn monitor_prism(&mut self, visible: bool) {
+        let watch = visible && self.current_instrument() == Some(auris_session::prism::PRISM_ID);
+        self.session
+            .watch_synth_telemetry(watch.then(|| self.track()));
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_prism_matrix(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        edit: auris_session::prism::MatrixEdit,
+    ) -> Result<()> {
+        if self.track() == track {
+            self.session.edit_prism_matrix(track, revision, edit)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn move_prism_fx(
         &mut self,
         track: TrackId,
@@ -8588,6 +8608,57 @@ mod tests {
         editor.undo();
         assert_eq!(editor.session.project(), &before);
         assert_eq!(cutoff(&mut editor).1, original);
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_matrix_edits_are_revision_checked_and_undoable() {
+        use auris_session::prism::{MAX_MOD_ROUTES, MatrixEdit::*, ModSource, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let original = editor.session.prism_patch(track);
+        let i = original.modulations.len();
+        let stale = editor.session.revision();
+        for edit in [
+            Add,
+            Source(i),
+            Target(i),
+            Increase(i),
+            Polarity(i),
+            Auxiliary(i),
+            Bypass(i),
+        ] {
+            editor
+                .edit_prism_matrix(track, editor.session.revision(), edit)
+                .unwrap();
+        }
+        editor.edit_prism_matrix(track, stale, Remove(i)).unwrap();
+        let patch = editor.session.prism_patch(track);
+        let route = &patch.modulations[i];
+        assert_ne!(route.source, ModSource::Lfo1);
+        assert_eq!(route.target, "filter1_resonance");
+        assert!((route.amount - 0.45).abs() < 0.0001);
+        assert!(route.bypass);
+        assert_eq!(route.aux_source, Some(ModSource::ModWheel));
+        assert_eq!(patch.fx_order, original.fx_order);
+        editor
+            .edit_prism_matrix(track, editor.session.revision(), Remove(i))
+            .unwrap();
+        assert_eq!(editor.session.prism_patch(track).modulations.len(), i);
+        editor.undo();
+        assert_eq!(editor.session.prism_patch(track).modulations.len(), i + 1);
+        for _ in i..=MAX_MOD_ROUTES {
+            editor
+                .edit_prism_matrix(track, editor.session.revision(), Add)
+                .unwrap();
+        }
+        assert_eq!(
+            editor.session.prism_patch(track).modulations.len(),
+            MAX_MOD_ROUTES
+        );
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]

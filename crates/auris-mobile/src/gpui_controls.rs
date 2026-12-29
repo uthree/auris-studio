@@ -4,6 +4,15 @@ use crate::gpui_roll::{palette, ui_language};
 mod drum_map_label;
 #[path = "../../auris-gpui/src/ui/prism_fx.rs"]
 mod prism_fx;
+#[path = "../../auris-gpui/src/ui/prism_matrix.rs"]
+mod prism_matrix;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PrismPage {
+    Parameters,
+    Matrix,
+    Effects,
+}
 #[path = "../../auris-gpui/src/track_sound.rs"]
 mod track_sound;
 use auris_i18n::{Key, messages};
@@ -716,32 +725,42 @@ impl PianoRoll {
                 ));
                 let parameters = editor.instrument_parameters();
                 let prism = editor.current_instrument() == Some(auris_session::prism::PRISM_ID);
-                let rack = prism && self.prism_fx_track == Some(track);
+                let page = self
+                    .prism_page
+                    .filter(|(id, _)| prism && *id == track)
+                    .map(|(_, page)| page)
+                    .unwrap_or(PrismPage::Parameters);
                 let content = content.when(prism, |list| {
                     list.child(
                         div().flex().flex_wrap().gap(px(6.)).children(
                             [
-                                (false, Panel::Parameters.label().to_string()),
+                                (PrismPage::Parameters, Panel::Parameters.label().to_string()),
                                 (
-                                    true,
+                                    PrismPage::Matrix,
+                                    Key::PrismTabMatrix.get(ui_language()).to_string(),
+                                ),
+                                (
+                                    PrismPage::Effects,
                                     format!("Prism · {}", Key::PrismTabEffects.get(ui_language())),
                                 ),
                             ]
                             .into_iter()
-                            .map(|(effects, label)| {
-                                button(("prism-page", effects as usize), label)
+                            .map(|(tab, label)| {
+                                button(("prism-page", tab as usize), label)
                                     .min_h(px(44.))
-                                    .when(effects == rack, |b| b.bg(rgb(palette().selected)))
+                                    .when(tab == page, |b| b.bg(rgb(palette().selected)))
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.prism_fx_track = effects.then_some(track);
+                                        view.prism_page = Some((track, tab));
                                         cx.notify();
                                     }))
                             }),
                         ),
                     )
                 });
-                if rack {
+                if page == PrismPage::Effects {
                     content.child(prism_rack(editor, &parameters, self.parameter_preview, cx))
+                } else if page == PrismPage::Matrix {
+                    content.child(matrix_panel(editor, &parameters, cx))
                 } else {
                     let content = content.children(super::envelope::graph(
                         &parameters,
@@ -2009,6 +2028,104 @@ pub(super) fn parameter_help(text: String) -> Div {
         .whitespace_normal()
         .text_color(rgb(palette().muted))
         .child(text)
+}
+
+fn matrix_panel(
+    editor: &Editor,
+    parameters: &[(ParamDescriptor, f32)],
+    cx: &Context<PianoRoll>,
+) -> Div {
+    use auris_session::prism::{MAX_MOD_ROUTES, MatrixEdit};
+    use prism_matrix::Cell;
+    let track = editor.track();
+    let revision = editor.session().revision();
+    let patch = editor.session().prism_patch(track);
+    let frame = editor.session().synth_telemetry(track);
+    let lang = ui_language();
+    let control = |id: String, label: String, edit, active: bool| {
+        button(crate::gpui::SharedString::from(id), label)
+            .min_h(px(44.))
+            .min_w(px(44.))
+            .when(active, |b| b.bg(rgb(palette().selected)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(|editor| editor.edit_prism_matrix(track, revision, edit), cx)
+            }))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .flex_none()
+        .child(format!(
+            "{} ({}/{MAX_MOD_ROUTES})",
+            Key::PrismTabMatrix.get(lang),
+            patch.modulations.len()
+        ))
+        .child(history_controls(cx))
+        .when(patch.modulations.len() < MAX_MOD_ROUTES, |d| {
+            d.child(control(
+                "prism-mod-add".into(),
+                Key::PrismModAddRoute.get(lang).into(),
+                MatrixEdit::Add,
+                false,
+            ))
+        })
+        .children(
+            prism_matrix::rows(
+                &patch.modulations,
+                frame.as_ref().map_or(&[][..], |f| &f.mod_outputs[..]),
+                |key| {
+                    parameters
+                        .iter()
+                        .find(|(d, _)| d.key == key)
+                        .map(|(d, _)| auris_i18n::audio::parameter(&d.name, lang).to_string())
+                },
+            )
+            .map(|(idx, route, target, level)| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .p(px(6.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette().selected))
+                    .child(format!("#{}", idx + 1))
+                    .children(
+                        prism_matrix::cells(idx, route, target, lang)
+                            .into_iter()
+                            .map(|cell| match cell {
+                                Cell::Arrow => div().child("→").into_any_element(),
+                                Cell::Depth(text) => div().child(text).into_any_element(),
+                                Cell::Meter => div()
+                                    .w(px(46.))
+                                    .h(px(6.))
+                                    .rounded_sm()
+                                    .bg(rgb(palette().selected))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(level.abs().clamp(0., 1.)))
+                                            .bg(rgb(palette().text)),
+                                    )
+                                    .into_any_element(),
+                                Cell::Control {
+                                    id,
+                                    label,
+                                    edit,
+                                    active,
+                                    quiet,
+                                } => control(id, label, edit, active)
+                                    .when(quiet && !active, |b| {
+                                        b.border_1().border_color(rgb(palette().selected))
+                                    })
+                                    .into_any_element(),
+                            }),
+                    )
+            }),
+        )
 }
 
 fn prism_rack(

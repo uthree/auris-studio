@@ -27,7 +27,143 @@ use crate::{Session, SessionError};
 /// Stable registry identifier of the Prism synthesiser.
 pub const PRISM_ID: &str = auris_synth::Prism::ID;
 
+/// Common modulation targets presented when cycling target keys in the Mod Matrix.
+const COMMON_MOD_TARGETS: &[&str] = &[
+    "filter1_cutoff",
+    "filter1_resonance",
+    "filter1_morph",
+    "filter1_drive",
+    "filter2_cutoff",
+    "filter2_resonance",
+    "filter2_morph",
+    "osc1_position",
+    "osc1_warp",
+    "osc1_spec_warp",
+    "osc1_detune",
+    "osc1_fine",
+    "osc1_pan",
+    "osc1_level",
+    "osc2_position",
+    "osc2_warp",
+    "osc2_spec_warp",
+    "osc2_level",
+    "osc3_position",
+    "osc3_warp",
+    "osc3_level",
+    "sub_level",
+    "noise_level",
+    "lfo1_rate",
+    "lfo2_rate",
+    "fx_dist_drive",
+    "fx_dist_mix",
+    "fx_dim_mix",
+    "fx_phaser_center",
+    "fx_phaser_mix",
+    "fx_flanger_depth",
+    "fx_chorus_mix",
+    "fx_delay_mix",
+    "fx_reverb_mix",
+    "fx_ott_depth",
+    "level",
+];
+
+/// A single operation on the Prism modulation matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatrixEdit {
+    /// Append the default LFO to cutoff route.
+    Add,
+    /// Cycle the primary modulation source.
+    Source(usize),
+    /// Cycle the destination parameter.
+    Target(usize),
+    /// Reduce depth by ten percentage points.
+    Decrease(usize),
+    /// Increase depth by ten percentage points.
+    Increase(usize),
+    /// Switch between unipolar and bipolar.
+    Polarity(usize),
+    /// Cycle the auxiliary depth multiplier.
+    Auxiliary(usize),
+    /// Toggle bypass without deleting the route.
+    Bypass(usize),
+    /// Delete one route.
+    Remove(usize),
+}
+
+impl MatrixEdit {
+    fn apply(self, routes: &mut Vec<ModRoute>) -> bool {
+        use MatrixEdit::*;
+        let idx = match self {
+            Add => {
+                if routes.len() >= MAX_MOD_ROUTES {
+                    return false;
+                }
+                routes.push(ModRoute::new(ModSource::Lfo1, "filter1_cutoff", 0.35));
+                return true;
+            }
+            Source(i) | Target(i) | Decrease(i) | Increase(i) | Polarity(i) | Auxiliary(i)
+            | Bypass(i) | Remove(i) => i,
+        };
+        let Some(route) = routes.get_mut(idx) else {
+            return false;
+        };
+        match self {
+            Add => unreachable!(),
+            Source(_) => {
+                route.source = ModSource::ALL[(route.source.index() + 1) % ModSource::COUNT]
+            }
+            Target(_) => {
+                let pos = COMMON_MOD_TARGETS
+                    .iter()
+                    .position(|&key| key == route.target)
+                    .unwrap_or(0);
+                route.target = COMMON_MOD_TARGETS[(pos + 1) % COMMON_MOD_TARGETS.len()].to_owned();
+            }
+            Decrease(_) => route.amount = (route.amount - 0.1).clamp(-1., 1.),
+            Increase(_) => route.amount = (route.amount + 0.1).clamp(-1., 1.),
+            Polarity(_) => route.bipolar = !route.bipolar,
+            Auxiliary(_) => {
+                route.aux_source = match route.aux_source {
+                    None => Some(ModSource::ModWheel),
+                    Some(ModSource::ModWheel) => Some(ModSource::Macro1),
+                    Some(ModSource::Macro1) => Some(ModSource::Velocity),
+                    Some(ModSource::Velocity) => Some(ModSource::Expression),
+                    _ => None,
+                }
+            }
+            Bypass(_) => route.bypass = !route.bypass,
+            Remove(_) => {
+                routes.remove(idx);
+            }
+        }
+        true
+    }
+}
+
 impl Session {
+    /// Apply one matrix action to the rendered revision, keeping unrelated patch data.
+    pub fn edit_prism_matrix(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        edit: MatrixEdit,
+    ) -> Result<bool, SessionError> {
+        if self.revision() != revision
+            || self
+                .project()
+                .track(track)
+                .and_then(|t| t.kind.as_instrument())
+                .is_none_or(|t| t.instrument_id != PRISM_ID)
+        {
+            return Ok(false);
+        }
+        let mut patch = self.prism_patch(track);
+        if !edit.apply(&mut patch.modulations) {
+            return Ok(false);
+        }
+        self.set_discrete_instrument_extra(track, patch.to_extra())
+    }
+
     /// Returns the decoded [`PrismPatch`] for `track`, falling back to defaults if none is stored.
     pub fn prism_patch(&self, track: TrackId) -> PrismPatch {
         self.instrument_extra(track)
@@ -64,7 +200,7 @@ impl Session {
         }
         let mut patch = self.prism_patch(track);
         patch.fx_order.swap(from, to);
-        self.set_prism_patch(track, &patch)
+        self.set_discrete_instrument_extra(track, patch.to_extra())
     }
 
     /// Decodes an audio file (WAV, FLAC, MP3, etc.) into a band-limited custom wavetable and

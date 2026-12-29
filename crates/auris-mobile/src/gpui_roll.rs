@@ -513,7 +513,7 @@ pub(super) struct PianoRoll {
     timbre_categories: timbre_finder::TimbreCategories,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
-    prism_fx_track: Option<auris_session::prelude::TrackId>,
+    prism_page: Option<(auris_session::prelude::TrackId, controls::PrismPage)>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     #[cfg(target_os = "android")]
@@ -973,7 +973,7 @@ impl PianoRoll {
             split_clips_active: false,
             #[cfg(target_os = "android")]
             signal_flow: None,
-            prism_fx_track: None,
+            prism_page: None,
             master_mixer: false,
             effect_in_editor: None,
             #[cfg(target_os = "android")]
@@ -1283,7 +1283,7 @@ impl Render for PianoRoll {
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
-            let visible = self.panel == Panel::EffectParameters && self.audio.active();
+            let visible = self.audio.active();
             #[cfg(target_os = "android")]
             let visible = visible
                 && !self.startup_open
@@ -1292,7 +1292,15 @@ impl Render for PianoRoll {
                 && !self.workshop.open
                 && self.settings_page.is_none()
                 && self.document_transfer.is_none();
-            editor.monitor_effect(self.effect_in_editor.filter(|_| visible));
+            editor.monitor_effect(
+                self.effect_in_editor
+                    .filter(|_| visible && self.panel == Panel::EffectParameters),
+            );
+            editor.monitor_prism(
+                visible
+                    && self.panel == Panel::Parameters
+                    && self.prism_page == Some((editor.track(), controls::PrismPage::Matrix)),
+            );
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);
