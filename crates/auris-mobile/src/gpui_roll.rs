@@ -1122,6 +1122,7 @@ pub(crate) struct ConversationLayout {
     pub(crate) scroll_controls: bool,
     pub(crate) side_controls: bool,
     pub(crate) queue_height: crate::gpui::Pixels,
+    pub(crate) composer_limit: crate::gpui::Pixels,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -1157,7 +1158,12 @@ impl ConversationLayout {
         let scroll_controls = height < px(640.) || body > px(18.);
         Self {
             scroll_controls,
-            side_controls: scroll_controls && width >= px(640.) && width > height,
+            // Width already excludes insets and padding. A 36% sidebar at 580 dp
+            // still leaves a phone-width conversation after the 8 dp gap.
+            side_controls: scroll_controls && width >= px(580.) && width > height,
+            // Cap the unfocused preview so long drafts and examples leave
+            // space for the conversation even in a short landscape window.
+            composer_limit: (height * 0.30).clamp(px(58.), px(104.)),
             queue_height: (height - px(616.)).clamp(px(112.), px(202.)),
         }
     }
@@ -1235,6 +1241,13 @@ fn conversation_layout_reserves_room_for_the_composer() {
     let landscape = layout(850., 330., 16.);
     assert!(landscape.scroll_controls && landscape.side_controls);
     assert_eq!(landscape.queue_height, px(112.));
+    // 640 x 280 with the safe area and panel margins removed.
+    assert!(layout(620., 196., 24.).side_controls);
+    assert_eq!(phone.composer_limit, px(104.));
+    assert!(layout(620., 196., 24.).composer_limit < px(60.));
+    assert_eq!(layout(385., 160., 24.).composer_limit, px(58.));
+    assert!(layout(580., 280., 24.).side_controls);
+    assert!(!layout(579., 280., 24.).side_controls);
     let split = layout(385., 360., 16.);
     assert!(split.scroll_controls && !split.side_controls);
     assert!(layout(412., 850., 24.).scroll_controls);

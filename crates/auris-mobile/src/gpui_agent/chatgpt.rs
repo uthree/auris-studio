@@ -49,6 +49,9 @@ impl AgentPanel {
             }
         }
         self.chat_session = Some(next);
+        if self.pending_model_restore && !self.chat_waiting() {
+            self.restore_conversation_model();
+        }
     }
 }
 
