@@ -428,6 +428,7 @@ impl PianoRoll {
                     })),
             )
             .child(super::search_field(
+                None,
                 "agent-search-history",
                 Key::AgentSearchConversations,
                 &history.search,

@@ -154,10 +154,10 @@ fn send(token: i64, data: &str) -> Result<(), String> {
     })
 }
 
-pub(super) struct Frame {
+pub(crate) struct Frame {
     actions: Actions,
     visible: Actions,
-    pub(super) scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     token: i64,
     last: Rc<RefCell<String>>,
     nodes: Rc<RefCell<Vec<serde_json::Value>>>,
@@ -167,13 +167,18 @@ pub(super) struct Frame {
 const TEXT_BASE: usize = 6 << 28;
 const MESSAGE: usize = TEXT_BASE;
 const PROGRESS: usize = TEXT_BASE + 1;
+const CHECK: usize = TEXT_BASE + (1 << 24);
 
 impl Frame {
-    pub(super) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
+    pub(crate) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
         self.mark(element, MESSAGE, label, false)
     }
 
-    pub(super) fn status(&self, key: auris_i18n::Key) -> Stateful<Div> {
+    pub(crate) fn check_result(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
+        self.mark(element, CHECK, label, false)
+    }
+
+    pub(crate) fn status(&self, key: auris_i18n::Key) -> Stateful<Div> {
         let label = key.get(super::ui_language());
         self.mark(
             crate::gpui::div().id(("status", key as usize)).child(label),
@@ -235,7 +240,7 @@ impl Frame {
                         physical(visible.size.height),
                         selected,
                         id >= TEXT_BASE,
-                        id == MESSAGE
+                        id == MESSAGE || id == CHECK
                     ]));
                 },
             )
@@ -278,7 +283,7 @@ impl Frame {
 }
 
 /// Bind one action to both touch and the native peer when rendered in Settings.
-pub(super) fn control(
+pub(crate) fn control(
     frame: Option<&Frame>,
     button: Stateful<Div>,
     id: usize,

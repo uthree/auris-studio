@@ -148,10 +148,10 @@ impl PianoRoll {
             .child(header);
         let finish = |frame: Div| frame.relative().child(access.publish());
         if page == Page::Agent {
-            if let Some(results) = self.live_search_results(cx) {
+            if let Some(results) = self.live_search_results(Some(&access), cx) {
                 return finish(frame.child(results));
             }
-            if let Some(overlay) = self.connection_overlay(cx) {
+            if let Some(overlay) = self.connection_overlay(Some(&access), cx) {
                 return finish(frame.child(overlay));
             }
             return finish(
@@ -159,7 +159,7 @@ impl PianoRoll {
                     .children(self.agent.status_text().map(|text| {
                         access.message(div().id("agent-settings-status").child(text.clone()), text)
                     }))
-                    .child(self.agent_settings_rows(cx)),
+                    .child(self.agent_settings_rows(Some(&access), cx)),
             );
         }
         if page == Page::Singing {

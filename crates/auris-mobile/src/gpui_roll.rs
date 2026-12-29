@@ -57,7 +57,7 @@ mod projects;
 
 #[cfg(target_os = "android")]
 #[path = "gpui_access.rs"]
-mod access;
+pub(crate) mod access;
 #[cfg(target_os = "android")]
 #[path = "gpui_settings.rs"]
 mod settings;
@@ -1504,7 +1504,7 @@ impl PianoRoll {
         }
         #[cfg(target_os = "android")]
         if (self.panel == Panel::Agent || self.workshop.open)
-            && let Some(results) = self.live_search_results(cx)
+            && let Some(results) = self.live_search_results(None, cx)
         {
             return panel.child(results);
         }
