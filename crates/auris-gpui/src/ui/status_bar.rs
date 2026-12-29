@@ -154,7 +154,6 @@ impl AurisApp {
                     }),
                 ))
             })
-            .children(self.midi_chord_readout(&theme))
             .children(self.typing_readout(&theme))
             .children(self.live_mcp_readout(cx))
             .child(engine)
@@ -162,21 +161,6 @@ impl AurisApp {
             // going clockwise from the middle of the window.
             .child(self.dock_switches(Dock::Bottom, cx))
             .child(self.dock_switches(Dock::Right, cx))
-    }
-
-    /// The chord currently held on a MIDI keyboard, shown only while one is sounding.
-    fn midi_chord_readout(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
-        let (_, name) = self.live_midi_chord()?;
-        Some(
-            div()
-                .id("midi-chord-readout")
-                .debug_selector(|| "midi-chord-readout".to_owned())
-                .px_1()
-                .rounded_sm()
-                .bg(theme.surface_sunken)
-                .text_color(theme.accent_text)
-                .child(format!("MIDI · {name}")),
-        )
     }
 
     /// Where the typing keyboard's hands are, while it is switched on.

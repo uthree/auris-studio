@@ -3636,15 +3636,18 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn midi_live_chord_readout_appears_in_status_bar_while_holding_a_chord(
+    fn midi_live_chord_readout_appears_in_transport_lcd_while_holding_a_chord(
         cx: &mut TestAppContext,
     ) {
         let (app, cx) = open(cx);
         paint(&app, cx);
-        assert!(
-            cx.debug_bounds("midi-chord-readout").is_none(),
-            "no MIDI chord readout when nothing is held"
-        );
+        let bounds = cx
+            .debug_bounds("current-chord")
+            .expect("transport LCD chord field is rendered");
+        assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
+        app.read_with(cx, |this, _| {
+            assert!(this.live_midi_chord().is_none());
+        });
 
         app.update(cx, |this, cx| {
             this.update_midi_live_notes(vec![60, 64, 67, 71]);
@@ -3652,8 +3655,8 @@ mod window_tests {
         });
         paint(&app, cx);
         let bounds = cx
-            .debug_bounds("midi-chord-readout")
-            .expect("status bar shows the live MIDI chord readout");
+            .debug_bounds("current-chord")
+            .expect("transport LCD chord field stays rendered with live MIDI chord");
         assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
         app.read_with(cx, |this, _| {
             assert_eq!(
