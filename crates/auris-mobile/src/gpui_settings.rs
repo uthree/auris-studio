@@ -172,7 +172,7 @@ impl PianoRoll {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&access.scroll)
-                        .child(self.singing_settings(cx)),
+                        .child(self.singing_settings(&access, cx)),
                 ),
             );
         }

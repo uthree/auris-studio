@@ -1,5 +1,6 @@
 //! VOICEVOX shelf registration, named styles, and confirmation of remote synthesis.
 
+use crate::gpui_roll::access::{Frame, control};
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::sync::Arc;
@@ -156,18 +157,25 @@ impl Setup {
         None
     }
 
-    pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
+    pub(super) fn render(&self, access: Option<&Frame>, cx: &Context<PianoRoll>) -> Div {
         let track = self.track;
         let field = |id: &'static str, field: Field| {
-            button(
-                id,
-                format!(
-                    "{} · {}",
-                    field.label().get(ui_language()),
-                    self.draft.value(field)
+            control(
+                access,
+                button(
+                    id,
+                    format!(
+                        "{} · {}",
+                        field.label().get(ui_language()),
+                        self.draft.value(field)
+                    ),
                 ),
+                field.label() as usize,
+                field.label().get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.edit_voicevox_field(track, field, cx),
             )
-            .on_click(cx.listener(move |view, _, _, cx| view.edit_voicevox_field(track, field, cx)))
         };
         let pane = div()
             .flex()
@@ -188,10 +196,15 @@ impl Setup {
             })
             .child(field("voicevox-name", Field::Name))
             .child(field("voicevox-url", Field::Url))
-            .child(
-                button("voicevox-check", Key::VoiceSetupCheck.get(ui_language()))
-                    .on_click(cx.listener(move |view, _, _, cx| view.check_voicevox(track, cx))),
-            );
+            .child(control(
+                access,
+                button("voicevox-check", Key::VoiceSetupCheck.get(ui_language())),
+                Key::VoiceSetupCheck as usize,
+                Key::VoiceSetupCheck.get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.check_voicevox(track, cx),
+            ));
         let mut advanced_teacher = None;
         let pane = if let Some(catalog) = &self.catalog {
             let style = |id: &'static str, slot: StyleSlot, selected: &str| {
@@ -278,12 +291,17 @@ impl Setup {
             pane
         };
         let pane = pane
-            .child(
+            .child(control(
+                access,
                 button(
                     "voicevox-advanced",
                     Key::VoiceSetupAdvanced.get(ui_language()),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
+                ),
+                Key::VoiceSetupAdvanced as usize,
+                Key::VoiceSetupAdvanced.get(ui_language()).to_owned(),
+                self.advanced,
+                cx,
+                move |view, cx| {
                     if let Some(form) = view.voicevox_setup(track) {
                         form.advanced = !form.advanced;
                         if !form.advanced && form.menu == Some(StyleSlot::Melody) {
@@ -291,8 +309,8 @@ impl Setup {
                         }
                         cx.notify();
                     }
-                })),
-            )
+                },
+            ))
             .when(self.advanced, |pane| {
                 pane.children(advanced_teacher)
                     .children(Field::ADVANCED.map(|item| {
@@ -311,10 +329,15 @@ impl Setup {
                     }))
             });
         pane.when(self.advanced || self.catalog.is_some(), |pane| {
-            pane.child(
-                button("voicevox-save", Key::VoiceSetupSave.get(ui_language()))
-                    .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
-            )
+            pane.child(control(
+                access,
+                button("voicevox-save", Key::VoiceSetupSave.get(ui_language())),
+                Key::VoiceSetupSave as usize,
+                Key::VoiceSetupSave.get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.save_voicevox(track, cx),
+            ))
         })
     }
 

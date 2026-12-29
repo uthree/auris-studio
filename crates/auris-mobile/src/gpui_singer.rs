@@ -446,7 +446,7 @@ impl SingerPanel {
             }
             Menu::Diff(form) if form.track == track => Some(form.render(cx)),
             Menu::Leap(form) if form.track == track => Some(form.render(cx)),
-            Menu::Voicevox(form) if form.track == Some(track) => Some(form.render(cx)),
+            Menu::Voicevox(form) if form.track == Some(track) => Some(form.render(None, cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
             Menu::Portrait(source, connection)
                 if session
@@ -2157,7 +2157,11 @@ impl PianoRoll {
         }
         false
     }
-    pub(super) fn singing_settings(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn singing_settings(
+        &self,
+        access: &super::access::Frame,
+        cx: &Context<Self>,
+    ) -> Div {
         let lang = ui_language();
         let content = div()
             .flex()
@@ -2171,37 +2175,44 @@ impl PianoRoll {
             return content.child(key.get(lang));
         }
         if let Some(form) = &self.singer.settings_form {
-            return content.child(form.render(cx));
+            return content.child(form.render(Some(access), cx));
         }
         if self.singer.work.is_some() {
             return content.child(Key::MobileVoiceBusy.get(lang));
         }
-        let content =
-            content
-                .child(Key::VoicevoxConnectionHeading.get(lang))
-                .child(Key::VoicevoxConnectionNote.get(lang))
-                .when(self.singer.connections.is_empty(), |p| {
-                    p.child(Key::VoicevoxConnectionsNone.get(lang))
-                })
-                .children(
-                    self.singer
-                        .connections
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(|(i, draft)| {
-                            button(("settings-connection", i), draft.name.clone())
-                                .min_h(px(44.))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.edit_connection(draft.clone(), cx)
-                                }))
-                        }),
-                )
-                .child(
-                    button("settings-engine", Key::VoiceSetupVoicevox.get(lang))
-                        .min_h(px(44.))
-                        .on_click(cx.listener(|v, _, _, cx| v.settings_setup(false, cx))),
-                );
+        let content = content
+            .child(Key::VoicevoxConnectionHeading.get(lang))
+            .child(Key::VoicevoxConnectionNote.get(lang))
+            .when(self.singer.connections.is_empty(), |p| {
+                p.child(Key::VoicevoxConnectionsNone.get(lang))
+            })
+            .children(
+                self.singer
+                    .connections
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(i, draft)| {
+                        super::access::control(
+                            Some(access),
+                            button(("settings-connection", i), draft.name.clone()).min_h(px(44.)),
+                            (1 << 28) + i,
+                            draft.name.clone(),
+                            false,
+                            cx,
+                            move |v, cx| v.edit_connection(draft.clone(), cx),
+                        )
+                    }),
+            )
+            .child(super::access::control(
+                Some(access),
+                button("settings-engine", Key::VoiceSetupVoicevox.get(lang)).min_h(px(44.)),
+                Key::VoiceSetupVoicevox as usize,
+                Key::VoiceSetupVoicevox.get(lang).to_owned(),
+                false,
+                cx,
+                |v, cx| v.settings_setup(false, cx),
+            ));
         #[cfg(target_os = "android")]
         let content = self.model_controls(content, cx);
         content

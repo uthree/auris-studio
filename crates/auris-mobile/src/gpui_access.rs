@@ -56,7 +56,11 @@ impl State {
     }
 }
 
+type Handler = Rc<dyn Fn(&mut PianoRoll, &mut Context<PianoRoll>)>;
+type Actions = Rc<RefCell<std::collections::HashMap<usize, Handler>>>;
+
 pub(super) struct Bridge {
+    actions: Actions,
     page: Option<Page>,
     scroll: ScrollHandle,
     token: i64,
@@ -88,7 +92,15 @@ impl Bridge {
                             scroll.set_offset(offset);
                             cx.notify();
                         } else if let Some(page) = page {
-                            view.settings_access_action(page, action as usize, cx);
+                            let handler = bridge.actions.borrow().get(&(action as usize)).cloned();
+                            if let Some(run) = handler {
+                                // Wait for a fresh paint before accepting another form action.
+                                bridge.actions.borrow_mut().clear();
+                                run(view, cx);
+                                cx.notify();
+                            } else {
+                                view.settings_access_action(page, action as usize, cx);
+                            }
                         } else {
                             view.startup_access_action(action as usize, cx);
                         }
@@ -103,6 +115,7 @@ impl Bridge {
             token,
             page,
             scroll,
+            actions: Default::default(),
             _listener: listener,
             last: Default::default(),
         }
@@ -113,6 +126,8 @@ impl Bridge {
             scroll: self.scroll.clone(),
             token: self.token,
             last: self.last.clone(),
+            actions: self.actions.clone(),
+            visible: Default::default(),
             nodes: Default::default(),
         }
     }
@@ -140,6 +155,8 @@ fn send(token: i64, data: &str) -> Result<(), String> {
 }
 
 pub(super) struct Frame {
+    actions: Actions,
+    visible: Actions,
     pub(super) scroll: ScrollHandle,
     token: i64,
     last: Rc<RefCell<String>>,
@@ -154,6 +171,18 @@ impl Frame {
         label: String,
         selected: bool,
     ) -> Stateful<Div> {
+        self.mark_action(button, id, label, selected, None)
+    }
+
+    fn mark_action(
+        &self,
+        button: Stateful<Div>,
+        id: usize,
+        label: String,
+        selected: bool,
+        handler: Option<Handler>,
+    ) -> Stateful<Div> {
+        let visible_actions = self.visible.clone();
         let nodes = self.nodes.clone();
         button.relative().child(
             canvas(
@@ -162,6 +191,9 @@ impl Frame {
                     let visible = area.intersect(&window.content_mask().bounds);
                     if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
                         return;
+                    }
+                    if let Some(run) = &handler {
+                        visible_actions.borrow_mut().insert(id, run.clone());
                     }
                     let physical = |n: crate::gpui::Pixels| {
                         (f32::from(n) * window.scale_factor()).round() as i32
@@ -184,6 +216,8 @@ impl Frame {
     }
 
     pub(super) fn publish(&self) -> impl IntoElement + use<> {
+        let actions = self.actions.clone();
+        let visible = self.visible.clone();
         let scroll = self.scroll.clone();
         let token = self.token;
         let last = self.last.clone();
@@ -191,6 +225,7 @@ impl Frame {
         canvas(
             |_, _, _| (),
             move |_, (), _, _| {
+                *actions.borrow_mut() = std::mem::take(&mut *visible.borrow_mut());
                 let y = -scroll.offset().y;
                 let data = serde_json::json!([
                     y > px(1.),
@@ -210,4 +245,22 @@ impl Frame {
         .inset_0()
         .size_full()
     }
+}
+
+/// Bind one action to both touch and the native peer when rendered in Settings.
+pub(super) fn control(
+    frame: Option<&Frame>,
+    button: Stateful<Div>,
+    id: usize,
+    label: String,
+    selected: bool,
+    cx: &Context<PianoRoll>,
+    run: impl Fn(&mut PianoRoll, &mut Context<PianoRoll>) + 'static,
+) -> Stateful<Div> {
+    let run: Handler = Rc::new(run);
+    let button = match frame {
+        Some(frame) => frame.mark_action(button, id, label, selected, Some(run.clone())),
+        None => button,
+    };
+    button.on_click(cx.listener(move |view, _, _, cx| run(view, cx)))
 }
