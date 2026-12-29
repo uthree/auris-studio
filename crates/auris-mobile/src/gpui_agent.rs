@@ -954,6 +954,30 @@ pub(super) enum BackTarget {
     MessageDetail(u64),
 }
 
+/// These panes have independent scroll positions and different action sets.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SettingsPane {
+    #[default]
+    Options,
+    Account,
+    Models,
+    Search,
+}
+
+impl AgentPanel {
+    pub(crate) fn settings_pane(&self) -> SettingsPane {
+        if matches!(self.input.as_ref(), Some((Input::ModelSearch, _))) && self.models.is_some() {
+            SettingsPane::Search
+        } else if self.chat_account_open && self.chat_session.is_some() {
+            SettingsPane::Account
+        } else if self.models.is_some() && !self.busy {
+            SettingsPane::Models
+        } else {
+            SettingsPane::Options
+        }
+    }
+}
+
 impl AgentPanel {
     pub(crate) fn status_text(&self) -> Option<String> {
         self.status
@@ -3465,7 +3489,7 @@ impl PianoRoll {
         if self.agent.chat_account_open
             && let Some(session) = &self.agent.chat_session
         {
-            return Some(self.chat_account(session, cx).into_any_element());
+            return Some(self.chat_account(access, session, cx).into_any_element());
         }
         if let Some(picker) = &self.agent.models
             && !self.agent.busy

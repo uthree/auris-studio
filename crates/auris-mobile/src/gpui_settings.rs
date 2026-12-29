@@ -108,6 +108,13 @@ impl PianoRoll {
         } else {
             Default::default()
         };
+        if page == Page::Agent {
+            let pane = self.agent.settings_pane();
+            if pane != self.accessibility.agent_pane {
+                self.accessibility.bridge.take();
+                self.accessibility.agent_pane = pane;
+            }
+        }
         let access = self.accessibility.frame(Some(page), scroll, cx);
         let control = |button, key: Key, selected| {
             let id = key as usize;

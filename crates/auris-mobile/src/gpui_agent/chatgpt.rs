@@ -85,6 +85,7 @@ impl PianoRoll {
 
     pub(super) fn chat_account(
         &self,
+        access: Option<&Frame>,
         session: &ChatSession,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -96,6 +97,7 @@ impl PianoRoll {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .when_some(access, |p, a| p.track_scroll(&a.scroll))
             .gap(px(10.))
             .children((!self.in_agent_settings()).then(|| {
                 button(
@@ -112,52 +114,103 @@ impl PianoRoll {
                     cx.notify();
                 }))
             }))
-            .child(Key::ChatGptAccount.get(lang))
-            .child(div().text_sm().child(Key::ChatGptUsage.get(lang)))
-            .child(session.message.clone());
+            .child(match access {
+                Some(frame) => frame.status(Key::ChatGptAccount),
+                None => div()
+                    .id("account-title")
+                    .child(Key::ChatGptAccount.get(lang)),
+            })
+            .child(
+                match access {
+                    Some(frame) => frame.status(Key::ChatGptUsage),
+                    None => div().id("account-help").child(Key::ChatGptUsage.get(lang)),
+                }
+                .text_sm(),
+            );
+        // Only the localized display message crosses the accessibility bridge.
+        // Never serialize the session or use its credentials as peer identifiers.
+        let message = match (session.status.as_str(), session.message.is_empty()) {
+            ("busy", true) => Key::ChatGptWaiting.get(lang).to_owned(),
+            ("ready", true) => Key::AgentProviderConnected.get(lang).to_owned(),
+            ("signed_out", true) => Key::ChatGptRequired.get(lang).to_owned(),
+            _ => session.message.clone(),
+        };
+        if !message.is_empty() {
+            let status = div().id("account-status").child(message.clone());
+            panel = panel.child(match access {
+                Some(frame) => frame.message(status, message),
+                None => status,
+            });
+        }
         if session.status == "busy" {
-            return panel
-                .children(
-                    session
-                        .message
-                        .is_empty()
-                        .then(|| Key::ChatGptWaiting.get(lang)),
-                )
-                .child(
-                    button("chatgpt-cancel", Key::Cancel.get(lang))
-                        .on_click(cx.listener(|view, _, _, cx| view.chat_action("cancel", cx))),
-                );
+            return panel.child(control(
+                access,
+                button("chatgpt-cancel", Key::Cancel.get(lang))
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                Key::Cancel as usize,
+                Key::Cancel.get(lang).to_owned(),
+                false,
+                cx,
+                |view, cx| view.chat_action("cancel", cx),
+            ));
         }
         if session.status == "ready" {
-            panel = panel.child(
-                button("chatgpt-usage", Key::ChatGptManageUsage.get(lang)).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        if crate::gpui_android::show_chatgpt_plan().is_err() {
-                            view.agent.status =
-                                Some(Key::AgentActionFailed.get(ui_language()).to_owned());
-                            cx.notify();
-                        }
-                    },
-                )),
-            );
-            panel = panel.child(
-                button("chatgpt-model", Key::AgentChooseModel.get(lang)).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.agent.chat_account_open = false;
-                        view.fetch_models(cx);
-                    },
-                )),
-            );
+            panel = panel.child(control(
+                access,
+                button("chatgpt-usage", Key::ChatGptManageUsage.get(lang))
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                Key::ChatGptManageUsage as usize,
+                Key::ChatGptManageUsage.get(lang).to_owned(),
+                false,
+                cx,
+                |view, cx| {
+                    if crate::gpui_android::show_chatgpt_plan().is_err() {
+                        view.agent.status =
+                            Some(Key::AgentActionFailed.get(ui_language()).to_owned());
+                        cx.notify();
+                    }
+                },
+            ));
+            panel = panel.child(control(
+                access,
+                button("chatgpt-model", Key::AgentChooseModel.get(lang))
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                Key::AgentChooseModel as usize,
+                Key::AgentChooseModel.get(lang).to_owned(),
+                false,
+                cx,
+                |view, cx| {
+                    view.agent.chat_account_open = false;
+                    view.fetch_models(cx);
+                },
+            ));
         }
         if !session.account.is_empty() {
-            panel = panel.child(
+            panel = panel.child(control(
+                access,
                 button("chatgpt-refresh", Key::ChatGptRefresh.get(lang))
-                    .on_click(cx.listener(|view, _, _, cx| view.chat_action("refresh", cx))),
-            );
-            panel = panel.child(
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                Key::ChatGptRefresh as usize,
+                Key::ChatGptRefresh.get(lang).to_owned(),
+                false,
+                cx,
+                |view, cx| view.chat_action("refresh", cx),
+            ));
+            panel = panel.child(control(
+                access,
                 button("chatgpt-logout", Key::ChatGptLogout.get(lang))
-                    .on_click(cx.listener(|view, _, _, cx| view.chat_action("logout", cx))),
-            );
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                Key::ChatGptLogout as usize,
+                Key::ChatGptLogout.get(lang).to_owned(),
+                false,
+                cx,
+                |view, cx| view.chat_action("logout", cx),
+            ));
         }
         for (index, account) in session.accounts.iter().enumerate() {
             let action = format!("login:{}", account.id);
@@ -166,17 +219,30 @@ impl PianoRoll {
             } else {
                 account.label.clone()
             };
-            panel =
-                panel
-                    .child(button(("chatgpt-account", index), label).on_click(
-                        cx.listener(move |view, _, _, cx| view.chat_action(&action, cx)),
-                    ));
+            panel = panel.child(control(
+                access,
+                button(("chatgpt-account", index), label)
+                    .min_h(px(44.))
+                    .flex_shrink_0(),
+                (5 << 28) + index,
+                account.label.clone(),
+                account.id == session.account,
+                cx,
+                move |view, cx| view.chat_action(&action, cx),
+            ));
         }
-        panel.child(
+        panel.child(control(
+            access,
             button("chatgpt-login", Key::ChatGptContinue.get(lang))
+                .min_h(px(44.))
+                .flex_shrink_0()
                 .bg(rgb(0xffffff))
-                .text_color(rgb(0x111111))
-                .on_click(cx.listener(|view, _, _, cx| view.chat_action("login_new", cx))),
-        )
+                .text_color(rgb(0x111111)),
+            Key::ChatGptContinue as usize,
+            Key::ChatGptContinue.get(lang).to_owned(),
+            false,
+            cx,
+            |view, cx| view.chat_action("login_new", cx),
+        ))
     }
 }

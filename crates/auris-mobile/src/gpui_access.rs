@@ -34,6 +34,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_activateAccessibleC
 #[derive(Default)]
 pub(super) struct State {
     pub(super) rendered: bool,
+    pub(super) agent_pane: crate::gpui_agent::SettingsPane,
     pub(super) bridge: Option<Bridge>,
     pub(super) settings_scroll: ScrollHandle,
 }
