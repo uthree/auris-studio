@@ -19,6 +19,8 @@ pub struct PerformanceContext<'a> {
     pub signatures: &'a SignatureMap,
     /// Clip-relative dynamic markings (`pp`..`ff`, `sfz`, `fp`, hairpins) read by `Dynamics`.
     pub dynamics: &'a [super::DynamicMark],
+    /// Project harmony timeline (keys and chords) read by harmonic stages such as `Harmonize`.
+    pub harmony: Option<&'a crate::harmony::Harmony>,
 }
 
 /// Applies the stack in order to a private copy of a phrase.
@@ -89,6 +91,15 @@ pub fn performed_note_slots(
             }
             NoteTransform::Ghost { settings } => {
                 super::ghost::ghost_notes(&mut notes, settings, context)
+            }
+            NoteTransform::Harmonize { settings } => {
+                suppressed.extend(super::harmonize::harmonize(&mut notes, settings, context))
+            }
+            NoteTransform::Arpeggiate { settings } => {
+                suppressed.extend(super::arpeggiate::arpeggiate(&mut notes, settings, context))
+            }
+            NoteTransform::NoteRepeat { settings } => {
+                suppressed.extend(super::repeat::note_repeat(&mut notes, settings, context))
             }
             NoteTransform::Pedal { amount } => {
                 super::interpretation::pedal(&mut notes, *amount, context)

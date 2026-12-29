@@ -177,6 +177,7 @@ fn pitch_report(
         length: clip.length,
         signatures: &project.signatures,
         dynamics: &clip.dynamics,
+        harmony: Some(&project.harmony),
     };
     let mut final_notes: Vec<_> = clip.playable_notes().collect();
     for stage in stack {
@@ -341,11 +342,18 @@ pub(super) fn measure(
         length: clip.length,
         signatures: &project.signatures,
         dynamics: &clip.dynamics,
+        harmony: Some(&project.harmony),
     };
     let mut stages = Vec::new();
     let mut pitch_effects = Vec::new();
     for (stage_index, stage) in stack.iter().take(STAGE_LIMIT).enumerate() {
-        if matches!(stage, NoteTransform::Ghost { .. }) && clip.length > Ticks::QUARTER * 64 {
+        if matches!(
+            stage,
+            NoteTransform::Ghost { .. }
+                | NoteTransform::Arpeggiate { .. }
+                | NoteTransform::NoteRepeat { .. }
+        ) && clip.length > Ticks::QUARTER * 64
+        {
             complete = false;
             stages.push(json!({"stage":family(stage),"measured":false,"warnings":["This generative stage spans more than 64 quarter notes. Measurement stops here to bound time-grid work."]}));
             break;

@@ -47,9 +47,10 @@ impl ScoreLayer {
 impl ScorePreview {
     pub(super) fn new(clip: &MidiClip, project: &Project, revision: u64) -> Self {
         let notes: Arc<Vec<Note>> = Arc::new(
-            clip.sounding_notes_with_meter(
+            clip.sounding_notes_with_harmony(
                 project.tempo_map.bpm_at(clip.start),
                 project.signatures.clone(),
+                Some(project.harmony.clone()),
             )
             .collect(),
         );

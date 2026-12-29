@@ -439,6 +439,7 @@ impl RenderGraph {
                                     played.shape,
                                     &project.tempo_map,
                                     &project.signatures,
+                                    &project.harmony,
                                     sample_rate,
                                     &mut events,
                                 )

@@ -84,6 +84,21 @@ pub enum NoteTransform {
         /// The performance settings, including the stored random seed.
         settings: super::GhostNotes,
     },
+    /// Adds a harmony voice following the song's scale, active chord, or a fixed interval.
+    Harmonize {
+        /// Interval, harmonic mode, level, and voicing settings.
+        settings: super::Harmonize,
+    },
+    /// Turns held chords into rhythmic arpeggio patterns on a step grid.
+    Arpeggiate {
+        /// Rate, pitch order, octave span, gate, and reset settings.
+        settings: super::Arpeggiate,
+    },
+    /// Subdivides sustained notes into rhythmic repetitions or rolls.
+    NoteRepeat {
+        /// Step rate, minimum note length, gate, and velocity curve settings.
+        settings: super::NoteRepeat,
+    },
     /// Derived channel pitch and timbre gestures, evaluated after the note stages.
     Pitch {
         /// Scoop, vibrato, fall, melodic connections, intonation and velocity-mapped brightness.
@@ -123,6 +138,9 @@ pub fn performed(mut note: Note, transforms: &[NoteTransform], _pass: u64, _bpm:
             | NoteTransform::Dynamics { .. }
             | NoteTransform::Strum { .. }
             | NoteTransform::Ghost { .. }
+            | NoteTransform::Harmonize { .. }
+            | NoteTransform::Arpeggiate { .. }
+            | NoteTransform::NoteRepeat { .. }
             | NoteTransform::Pedal { .. } => note,
             NoteTransform::ForDrumVoice { voice, transforms } => {
                 if note.drum_voice == *voice {
@@ -163,7 +181,8 @@ pub fn migrate_transforms_json(transforms: &mut Vec<serde_json::Value>) -> i32 {
             .unwrap_or("")
             .to_owned();
         match kind.as_str() {
-            "swing" | "gate" | "pedal" | "strum" | "ghost" | "pitch" => {
+            "swing" | "gate" | "pedal" | "strum" | "ghost" | "harmonize" | "arpeggiate"
+            | "note_repeat" | "pitch" => {
                 out.push(stage);
             }
             "expression" => {
@@ -454,6 +473,7 @@ mod tests {
                 length: Ticks(200_000),
                 signatures: &signatures,
                 dynamics: &[],
+                harmony: None,
             },
         )
         .into_iter()

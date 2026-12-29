@@ -355,6 +355,7 @@ mod tests {
             length: Ticks(3840 * 4),
             signatures,
             dynamics: &[],
+            harmony: None,
         }
     }
 
@@ -674,6 +675,7 @@ mod pedal_tests {
             length: Ticks(3840 * 4),
             signatures,
             dynamics: &[],
+            harmony: None,
         }
     }
 

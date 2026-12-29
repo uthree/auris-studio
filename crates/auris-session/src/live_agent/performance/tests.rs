@@ -519,6 +519,7 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
             length: actual.length,
             signatures: &session.project().signatures,
             dynamics: &actual.dynamics,
+            harmony: Some(&session.project().harmony),
         },
     );
     assert_eq!(performed[0].pitch, 60);
@@ -550,7 +551,7 @@ fn invalid_batches_and_unknown_fields_leave_document_and_history_untouched() {
     for settings in [
         json!({}),
         json!({"gate":0.5,"strum":{}}),
-        json!({"reset":vec!["gate";10]}),
+        json!({"reset":vec!["gate";13]}),
         json!({"gate":0.5,"reset":["expression"],"ghost":{"length_ms":500}}),
         json!({"swing_percent":49}),
         json!({"pitch":{"vibrato_hz":12}}),
@@ -968,4 +969,180 @@ fn set_performance_batches_presets_and_overrides_across_tracks_in_one_undo_step(
 
     session.undo().unwrap();
     assert_eq!(session.project(), &before);
+}
+
+#[test]
+fn harmonize_arpeggiate_and_note_repeat_round_trip_via_agent_and_freeze() {
+    let (mut session, _) = fixture();
+    // Set C major harmony with | I | IV | so chord-mode harmoniser has distinct targets per bar.
+    let harmony_cmd: Command = serde_json::from_value(json!({
+        "action": "edit_harmony",
+        "start_bar": 1,
+        "bars": 2,
+        "key": "C major",
+        "chords": "| I | IV |"
+    }))
+    .unwrap();
+    session.agent_command(harmony_cmd).unwrap();
+
+    // 1. Harmonizer on a melodic track (bar 1: G4 on I -> C5; bar 2: C4 on IV -> F4).
+    let lead_track = session.add_default_instrument_track("Lead").unwrap();
+    let lead_clip = session
+        .add_midi_clip(lead_track, "Melody", Ticks::ZERO, Ticks(3840 * 2))
+        .unwrap();
+    session
+        .add_note(lead_clip, Note::new(67, Ticks(0), Ticks(480)))
+        .unwrap();
+    session
+        .add_note(lead_clip, Note::new(60, Ticks(3840), Ticks(480)))
+        .unwrap();
+
+    let harm_resp = edit(
+        &mut session,
+        lead_clip,
+        json!({"harmonize": {"mode": "chord", "interval": 3, "velocity": 0.8, "keep_original": true}}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(harm_resp["settings"]["harmonize"]["mode"], "chord");
+    assert_eq!(harm_resp["settings"]["harmonize"]["interval"], 3);
+    assert_eq!(harm_resp["stage_order"], json!(["harmonize"]));
+
+    // Freeze via session and verify the baked notes include the chord-snapped harmony voices.
+    let before_freeze = session.project().clone();
+    session.freeze_clip_transforms(lead_clip).unwrap();
+    let frozen_pitches: Vec<u8> = session
+        .project()
+        .midi_clip(lead_clip)
+        .unwrap()
+        .1
+        .notes
+        .iter()
+        .map(|n| n.pitch)
+        .collect();
+    assert_eq!(frozen_pitches, vec![67, 60, 72, 65]);
+    session.undo().unwrap();
+    assert_eq!(session.project(), &before_freeze);
+
+    // 2. Arpeggiator on a held triad clip.
+    let arp_track = session.add_default_instrument_track("Synth").unwrap();
+    let arp_clip = session
+        .add_midi_clip(arp_track, "Pad", Ticks::ZERO, Ticks(1920))
+        .unwrap();
+    for pitch in [60, 64, 67] {
+        session
+            .add_note(arp_clip, Note::new(pitch, Ticks(0), Ticks(1920)))
+            .unwrap();
+    }
+    let arp_resp = edit(
+        &mut session,
+        arp_clip,
+        json!({"arpeggiate": {"rate": "eighth", "pattern": "up_down", "octaves": 1, "gate": 0.5, "reset": "beat_sync"}}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(arp_resp["settings"]["arpeggiate"]["rate"], "eighth");
+    assert_eq!(arp_resp["settings"]["arpeggiate"]["pattern"], "up_down");
+    let (_, arp_ref) = session.project().midi_clip(arp_clip).unwrap();
+    let arp_pitches: Vec<u8> = arp_ref
+        .sounding_notes_with_harmony(
+            120.0,
+            session.project().signatures.clone(),
+            Some(session.project().harmony.clone()),
+        )
+        .map(|n| n.pitch)
+        .collect();
+    assert_eq!(arp_pitches, vec![60, 64, 67, 64]);
+
+    // 3. Note Repeat on mixed short + long notes (only quarter-note+ is subdivided).
+    let repeat_track = session.add_default_instrument_track("Strings").unwrap();
+    let repeat_clip = session
+        .add_midi_clip(repeat_track, "Tremolo", Ticks::ZERO, Ticks(1920))
+        .unwrap();
+    session
+        .add_note(repeat_clip, Note::new(60, Ticks(0), Ticks(480)))
+        .unwrap();
+    session
+        .add_note(repeat_clip, Note::new(64, Ticks(960), Ticks(960)))
+        .unwrap();
+    let rep_resp = edit(
+        &mut session,
+        repeat_clip,
+        json!({"note_repeat": {"rate": "sixteenth", "min_length": "quarter", "gate": 0.5, "curve": "crescendo"}}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(rep_resp["settings"]["note_repeat"]["rate"], "sixteenth");
+    assert_eq!(rep_resp["settings"]["note_repeat"]["curve"], "crescendo");
+    let (_, rep_ref) = session.project().midi_clip(repeat_clip).unwrap();
+    let rep_notes: Vec<Note> = rep_ref
+        .sounding_notes_with_harmony(
+            120.0,
+            session.project().signatures.clone(),
+            Some(session.project().harmony.clone()),
+        )
+        .collect();
+    assert_eq!(rep_notes.len(), 5);
+    assert_eq!(rep_notes[0].pitch, 60);
+    assert!(rep_notes[1].velocity < rep_notes[4].velocity);
+
+    // 4. Drum track rejects harmonize/arpeggiate but accepts note_repeat.
+    let drum_track = session.add_default_drum_track("Drums").unwrap();
+    let drum_clip = session
+        .add_midi_clip(drum_track, "Fill", Ticks::ZERO, Ticks(1920))
+        .unwrap();
+    session
+        .add_note(drum_clip, Note::new(38, Ticks(0), Ticks(960)))
+        .unwrap();
+    assert!(
+        edit(
+            &mut session,
+            drum_clip,
+            json!({"harmonize": {"interval": 3}}),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        edit(
+            &mut session,
+            drum_clip,
+            json!({"arpeggiate": {"rate": "sixteenth"}}),
+            None
+        )
+        .is_err()
+    );
+    let drum_rep = edit(
+        &mut session,
+        drum_clip,
+        json!({"note_repeat": {"rate": "sixteenth", "min_length": "all", "curve": "crescendo"}}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(drum_rep["settings"]["note_repeat"]["rate"], "sixteenth");
+
+    // 5. Validation rejects invalid arguments without mutating state, and reset clears stages.
+    let before_invalid = session.project().clone();
+    for bad in [
+        json!({"harmonize": {"interval": 0}}),
+        json!({"harmonize": {"interval": 1}}),
+        json!({"harmonize": {"interval": 9}}),
+        json!({"arpeggiate": {"octaves": 5}}),
+        json!({"note_repeat": {"gate": 0.05}}),
+    ] {
+        assert!(
+            edit(&mut session, lead_clip, bad.clone(), None).is_err(),
+            "{bad}"
+        );
+        assert_eq!(session.project(), &before_invalid);
+    }
+
+    let cleared = edit(
+        &mut session,
+        lead_clip,
+        json!({"reset": ["harmonize"]}),
+        None,
+    )
+    .unwrap();
+    assert!(cleared["settings"]["harmonize"].is_null());
 }

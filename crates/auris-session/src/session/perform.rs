@@ -414,6 +414,7 @@ impl Session {
                 length: target.length,
                 signatures: &self.project.signatures,
                 dynamics: &target.dynamics,
+                harmony: Some(&self.project.harmony),
             },
         );
         let mut performed = performed.into_iter().map(|slot| {

@@ -419,11 +419,11 @@ mod tests {
         let slot = &editor.session().clip_performance_slots(clip).unwrap()[0];
         assert_eq!(
             labels::drum_contents(Language::Japanese, slot),
-            ["1. ゲート", "2. スイング"]
+            ["1. 音の長さ（ゲート）", "2. スイング"]
         );
         assert_eq!(
             labels::drum_contents(Language::English, slot),
-            ["1. Gate", "2. Swing"]
+            ["1. Note Length", "2. Swing"]
         );
         let id = slot.id;
         let session = editor.performance_session();
@@ -478,14 +478,17 @@ mod tests {
     }
 
     #[test]
-    fn drum_picker_excludes_pitch_only() {
+    fn drum_picker_excludes_melodic_only_processors() {
         assert_eq!(
             labels::available(false).collect::<Vec<_>>(),
             PerformanceKind::ALL
         );
-        assert!(!labels::available(true).any(|kind| kind == PerformanceKind::Pitch));
+        assert!(!labels::available(true).any(|kind| matches!(
+            kind,
+            PerformanceKind::Pitch | PerformanceKind::Harmonize | PerformanceKind::Arpeggiate
+        )));
         assert_eq!(
-            labels::available(true).count() + 1,
+            labels::available(true).count() + 3,
             PerformanceKind::ALL.len()
         );
     }

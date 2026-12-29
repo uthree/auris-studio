@@ -218,16 +218,19 @@ impl PerformDial {
 /// *joining* the stack.
 pub(super) fn rank(transform: &NoteTransform) -> usize {
     match transform {
-        NoteTransform::Swing { .. } => 0,
-        NoteTransform::Gate { .. } => 1,
-        NoteTransform::Interpretation { .. } => 2,
-        NoteTransform::Dynamics { .. } => 3,
-        NoteTransform::Ghost { .. } => 4,
-        NoteTransform::Strum { .. } => 5,
-        NoteTransform::ForDrumVoice { .. } => 6,
-        NoteTransform::Expression { .. } => 7,
-        NoteTransform::Pedal { .. } => 8,
-        NoteTransform::Pitch { .. } => 9,
+        NoteTransform::Harmonize { .. } => 0,
+        NoteTransform::Arpeggiate { .. } => 1,
+        NoteTransform::NoteRepeat { .. } => 2,
+        NoteTransform::Swing { .. } => 3,
+        NoteTransform::Gate { .. } => 4,
+        NoteTransform::Interpretation { .. } => 5,
+        NoteTransform::Dynamics { .. } => 6,
+        NoteTransform::Ghost { .. } => 7,
+        NoteTransform::Strum { .. } => 8,
+        NoteTransform::ForDrumVoice { .. } => 9,
+        NoteTransform::Expression { .. } => 10,
+        NoteTransform::Pedal { .. } => 11,
+        NoteTransform::Pitch { .. } => 12,
     }
 }
 
