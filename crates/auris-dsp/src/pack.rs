@@ -5,14 +5,18 @@ use auris_core::registry::{PluginPack, PluginRegistry};
 use crate::chorus::Chorus;
 use crate::compressor::Compressor;
 use crate::delay::Delay;
+use crate::dimension::HyperDimension;
 use crate::distortion::Distortion;
 use crate::eq::Equalizer;
 use crate::filter::Filter;
+use crate::flanger::Flanger;
 use crate::gain::GainPan;
 use crate::gate::Gate;
 use crate::granular::GranularCloud;
 use crate::guitar_amp::GuitarAmp;
 use crate::limiter::Limiter;
+use crate::multiband::MultibandCompressor;
+use crate::phaser::Phaser;
 use crate::pitch_shift::PitchShifter;
 use crate::reverb::Reverb;
 use crate::ring_mod::RingModulator;
@@ -51,6 +55,10 @@ impl PluginPack for DspPack {
         registry.register_effect(|| Box::new(GranularCloud::new()));
         registry.register_effect(|| Box::new(TranceGate::new()));
         registry.register_effect(|| Box::new(Spatial::new()));
+        registry.register_effect(|| Box::new(HyperDimension::new()));
+        registry.register_effect(|| Box::new(Flanger::new()));
+        registry.register_effect(|| Box::new(Phaser::new()));
+        registry.register_effect(|| Box::new(MultibandCompressor::new()));
     }
 }
 
@@ -64,18 +72,22 @@ mod tests {
     const SR: f64 = 48_000.0;
     const FRAMES: usize = 2_048;
 
-    const EXPECTED_IDS: [&str; 17] = [
+    const EXPECTED_IDS: [&str; 21] = [
         "auris.fx.chorus",
         "auris.fx.compressor",
         "auris.fx.delay",
+        "auris.fx.dimension",
         "auris.fx.distortion",
         "auris.fx.eq",
         "auris.fx.filter",
+        "auris.fx.flanger",
         "auris.fx.gain",
         "auris.fx.gate",
         "auris.fx.granular",
         "auris.fx.guitar_amp",
         "auris.fx.limiter",
+        "auris.fx.multiband",
+        "auris.fx.phaser",
         "auris.fx.pitch_shift",
         "auris.fx.reverb",
         "auris.fx.ring_mod",
@@ -355,17 +367,21 @@ mod tests {
 
     /// What each effect is pictured as. The equaliser is not in it: the window draws that one
     /// over a spectrum of its own.
-    const PICTURED: [(&str, ResonanceKind); 16] = [
+    const PICTURED: [(&str, ResonanceKind); 20] = [
         ("auris.fx.chorus", ResonanceKind::Modulation),
         ("auris.fx.compressor", ResonanceKind::Dynamics),
         ("auris.fx.delay", ResonanceKind::Echo),
+        ("auris.fx.dimension", ResonanceKind::Modulation),
         ("auris.fx.distortion", ResonanceKind::Shaper),
         ("auris.fx.filter", ResonanceKind::Filter),
+        ("auris.fx.flanger", ResonanceKind::Modulation),
         ("auris.fx.gain", ResonanceKind::Stereo),
         ("auris.fx.gate", ResonanceKind::Dynamics),
         ("auris.fx.granular", ResonanceKind::Grains),
         ("auris.fx.guitar_amp", ResonanceKind::Shaper),
         ("auris.fx.limiter", ResonanceKind::Dynamics),
+        ("auris.fx.multiband", ResonanceKind::Dynamics),
+        ("auris.fx.phaser", ResonanceKind::Modulation),
         ("auris.fx.pitch_shift", ResonanceKind::Heads),
         ("auris.fx.reverb", ResonanceKind::Space),
         ("auris.fx.ring_mod", ResonanceKind::Carrier),

@@ -72,6 +72,13 @@ pub enum MenuCommand {
     VideoSize(auris_session::VideoSize),
     /// Enables or disables grid snapping for note ends.
     SnapNoteEnds(bool),
+    /// Applies a built-in or user sound preset directly to `track`.
+    ApplySoundPreset {
+        /// Target instrument or drum track.
+        track: TrackId,
+        /// Complete sound preset to apply.
+        sound: std::sync::Arc<auris_session::SoundPreset>,
+    },
     /// Captures a track before asking to replace a saved user sound.
     OverwriteSound {
         /// Exact library entry shown when the menu opened.
@@ -1187,6 +1194,11 @@ impl AurisApp {
             }
             MenuCommand::SetLayerVoice { track, voice } => self.set_layer_voice(track, voice),
             MenuCommand::RenameTrack(track) => self.prompt_to_rename_track(track),
+            MenuCommand::ApplySoundPreset { track, sound } => {
+                if let Err(error) = self.session.apply_sound(track, &sound) {
+                    self.set_failed_status(self.failure(Key::PrismPresets, &error));
+                }
+            }
             MenuCommand::OverwriteSound { sound, track } => {
                 if let Some(track) = track {
                     let Some(source) = self.project().track(track).map(|track| track.name.clone())

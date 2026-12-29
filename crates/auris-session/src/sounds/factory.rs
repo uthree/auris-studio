@@ -2,11 +2,16 @@
 
 use std::sync::OnceLock;
 
-use auris_core::{Effect, Instrument, PluginState};
+use auris_core::{Effect, Instrument, Parameterized, PluginState};
 use auris_dsp::{GranularCloud, TransientShaper};
+use auris_synth::prism::fx_rack::FxKind;
+use auris_synth::prism::lfo::{MsegPreset, MsegShape};
+use auris_synth::prism::matrix::{
+    ModRoute, ModSource, PrismPatch, default_fx_order, default_lfo_shapes,
+};
 use auris_synth::{
     AuxPercussion, BotanicalKit, Choir, DrumKit, GuitarCabinet, Model, Organ, Physical,
-    PlateReverb, RotarySpeaker, SpringReverb, TubeStage,
+    PlateReverb, Prism, RotarySpeaker, SpringReverb, TubeStage,
 };
 
 use super::{SoundPreset, SoundPresetEffect};
@@ -1221,8 +1226,438 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     ),
                 ],
             ),
+            prism_family(),
         ]
     })
+}
+
+fn prism_preset(
+    defaults: &PluginState,
+    name: &str,
+    overrides: &[(&str, f32)],
+    patch: Option<PrismPatch>,
+) -> SoundPreset {
+    let mut state = defaults.clone();
+    for &(key, value) in overrides {
+        state.params.insert(key.into(), value);
+    }
+    if let Some(prism_patch) = patch {
+        state.extra = prism_patch.to_extra();
+    }
+    SoundPreset {
+        name: name.into(),
+        instrument_id: Prism::ID.into(),
+        state,
+        file: None,
+        soundfont: None,
+        effects: Vec::new(),
+    }
+}
+
+fn prism_family() -> SoundFamily {
+    let instrument = Prism::new();
+    let mut defaults = PluginState::empty();
+    for param in instrument.parameters() {
+        defaults.params.insert(param.key.to_string(), param.default);
+    }
+
+    let wobble_patch = PrismPatch {
+        lfo_shapes: [
+            MsegShape::preset(MsegPreset::Wobble),
+            MsegShape::preset(MsegPreset::Sine),
+            MsegShape::preset(MsegPreset::Pluck),
+            MsegShape::preset(MsegPreset::RampDown),
+        ],
+        modulations: vec![
+            ModRoute::new(ModSource::Lfo1, "filter1_cutoff", 0.55),
+            ModRoute::new(ModSource::Lfo1, "osc1_position", 0.45),
+            ModRoute::new(ModSource::Macro1, "lfo1_rate", 0.4),
+        ],
+        fx_order: [
+            FxKind::Distortion,
+            FxKind::Multiband,
+            FxKind::Dimension,
+            FxKind::Chorus,
+            FxKind::Phaser,
+            FxKind::Flanger,
+            FxKind::Delay,
+            FxKind::Reverb,
+        ],
+        custom_tables: Default::default(),
+    };
+
+    let future_patch = PrismPatch {
+        lfo_shapes: [
+            MsegShape::preset(MsegPreset::Pump),
+            MsegShape::preset(MsegPreset::Sine),
+            MsegShape::preset(MsegPreset::Pluck),
+            MsegShape::preset(MsegPreset::RampDown),
+        ],
+        modulations: vec![
+            ModRoute::new(ModSource::Env2, "filter1_cutoff", 0.48),
+            ModRoute::new(ModSource::Velocity, "filter1_cutoff", 0.2),
+            ModRoute::new(ModSource::Lfo1, "filter1_cutoff", 0.15),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    let pluck_patch = PrismPatch {
+        lfo_shapes: default_lfo_shapes(),
+        modulations: vec![
+            ModRoute::new(ModSource::Env2, "filter1_cutoff", 0.62),
+            ModRoute::new(ModSource::Env2, "osc1_warp", 0.35),
+            ModRoute::new(ModSource::Velocity, "filter1_cutoff", 0.25),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    let acid_patch = PrismPatch {
+        lfo_shapes: default_lfo_shapes(),
+        modulations: vec![
+            ModRoute::new(ModSource::Env2, "filter1_cutoff", 0.58),
+            ModRoute::new(ModSource::Velocity, "filter1_cutoff", 0.22),
+            ModRoute::new(ModSource::Velocity, "filter1_drive", 0.25),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    let growl_patch = PrismPatch {
+        lfo_shapes: [
+            MsegShape::preset(MsegPreset::Wobble),
+            MsegShape::preset(MsegPreset::Pluck),
+            MsegShape::preset(MsegPreset::Sine),
+            MsegShape::preset(MsegPreset::RampDown),
+        ],
+        modulations: vec![
+            ModRoute::new(ModSource::Lfo1, "osc1_position", 0.65),
+            ModRoute::new(ModSource::Lfo1, "osc1_spec_warp", 0.55),
+            ModRoute::new(ModSource::Lfo1, "filter1_morph", 0.7),
+            ModRoute::new(ModSource::Env2, "filter1_cutoff", 0.35),
+        ],
+        fx_order: [
+            FxKind::Distortion,
+            FxKind::Phaser,
+            FxKind::Multiband,
+            FxKind::Dimension,
+            FxKind::Chorus,
+            FxKind::Flanger,
+            FxKind::Delay,
+            FxKind::Reverb,
+        ],
+        custom_tables: Default::default(),
+    };
+
+    let shimmer_patch = PrismPatch {
+        lfo_shapes: default_lfo_shapes(),
+        modulations: vec![
+            ModRoute::new(ModSource::Random1, "osc2_position", 0.35),
+            ModRoute::new(ModSource::Lfo2, "osc2_spec_warp", 0.4),
+            ModRoute::new(ModSource::Env2, "filter2_cutoff", 0.3),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    let sub808_patch = PrismPatch {
+        lfo_shapes: default_lfo_shapes(),
+        modulations: vec![
+            ModRoute::new(ModSource::Env3, "osc1_semitone", 0.45),
+            ModRoute::new(ModSource::Env2, "filter1_cutoff", 0.35),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    let pad_patch = PrismPatch {
+        lfo_shapes: default_lfo_shapes(),
+        modulations: vec![
+            ModRoute::new(ModSource::Random1, "osc1_position", 0.4),
+            ModRoute::new(ModSource::Random2, "osc2_position", 0.4),
+            ModRoute::new(ModSource::Lfo2, "filter1_cutoff", 0.25),
+        ],
+        fx_order: default_fx_order(),
+        custom_tables: Default::default(),
+    };
+
+    SoundFamily {
+        instrument_id: Prism::ID.into(),
+        presets: vec![
+            prism_preset(&defaults, "Prism Init", &[], None),
+            prism_preset(
+                &defaults,
+                "Prism Hyper Supersaw",
+                &[
+                    ("osc1_table", 1.0),
+                    ("osc1_position", 0.25),
+                    ("osc1_unison", 7.0),
+                    ("osc1_detune", 0.32),
+                    ("osc1_width", 0.9),
+                    ("osc2_enable", 1.0),
+                    ("osc2_table", 1.0),
+                    ("osc2_octave", 1.0),
+                    ("osc2_unison", 5.0),
+                    ("osc2_detune", 0.22),
+                    ("osc2_level", 0.55),
+                    ("sub_enable", 1.0),
+                    ("sub_octave", -1.0),
+                    ("sub_level", 0.45),
+                    ("filter1_cutoff", 8_500.0),
+                    ("fx_dim_enable", 1.0),
+                    ("fx_dim_hyper_mix", 0.35),
+                    ("fx_dim_mix", 0.3),
+                    ("fx_reverb_enable", 1.0),
+                    ("fx_reverb_mix", 0.24),
+                    ("level", -10.35),
+                ],
+                None,
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Wobble Reese",
+                &[
+                    ("osc1_table", 5.0),
+                    ("osc1_position", 0.3),
+                    ("osc1_unison", 5.0),
+                    ("osc1_detune", 0.38),
+                    ("osc1_warp_mode", 12.0),
+                    ("osc1_warp", 0.35),
+                    ("osc2_enable", 1.0),
+                    ("osc2_table", 4.0),
+                    ("osc2_octave", -1.0),
+                    ("osc2_level", 0.55),
+                    ("sub_enable", 1.0),
+                    ("sub_octave", -1.0),
+                    ("sub_direct", 1.0),
+                    ("sub_level", 0.55),
+                    ("filter1_model", 2.0),
+                    ("filter1_cutoff", 520.0),
+                    ("filter1_resonance", 0.42),
+                    ("filter1_drive", 0.45),
+                    ("lfo1_sync", 5.0),
+                    ("fx_dist_enable", 1.0),
+                    ("fx_dist_drive", 10.0),
+                    ("fx_dist_mix", 0.45),
+                    ("fx_ott_enable", 1.0),
+                    ("fx_ott_depth", 0.65),
+                    ("level", -20.5),
+                ],
+                Some(wobble_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Future Chord",
+                &[
+                    ("osc1_table", 0.0),
+                    ("osc1_position", 0.42),
+                    ("osc1_unison", 6.0),
+                    ("osc1_detune", 0.26),
+                    ("osc1_stack", 5.0),
+                    ("osc2_enable", 1.0),
+                    ("osc2_table", 12.0),
+                    ("osc2_unison", 4.0),
+                    ("osc2_detune", 0.18),
+                    ("osc2_level", 0.6),
+                    ("env1_attack", 0.015),
+                    ("env1_release", 0.45),
+                    ("env2_decay", 0.35),
+                    ("env2_sustain", 0.25),
+                    ("filter1_cutoff", 1_400.0),
+                    ("filter1_resonance", 0.18),
+                    ("fx_dim_enable", 1.0),
+                    ("fx_dim_mix", 0.35),
+                    ("fx_reverb_enable", 1.0),
+                    ("fx_reverb_size", 0.65),
+                    ("fx_reverb_mix", 0.28),
+                    ("level", -8.94),
+                ],
+                Some(future_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Cyber Pluck",
+                &[
+                    ("osc1_table", 13.0),
+                    ("osc1_position", 0.35),
+                    ("osc1_unison", 3.0),
+                    ("osc1_detune", 0.14),
+                    ("osc1_warp_mode", 1.0),
+                    ("osc1_warp", 0.25),
+                    ("env1_attack", 0.002),
+                    ("env1_decay", 0.26),
+                    ("env1_sustain", 0.05),
+                    ("env1_release", 0.18),
+                    ("env2_attack", 0.001),
+                    ("env2_decay", 0.18),
+                    ("env2_sustain", 0.0),
+                    ("filter1_cutoff", 650.0),
+                    ("filter1_resonance", 0.32),
+                    ("filter2_enable", 1.0),
+                    ("filter2_model", 6.0),
+                    ("filter2_cutoff", 950.0),
+                    ("filter2_resonance", 0.45),
+                    ("filter2_mix", 0.25),
+                    ("fx_delay_enable", 1.0),
+                    ("fx_delay_time", 280.0),
+                    ("fx_delay_feedback", 0.32),
+                    ("fx_delay_mix", 0.22),
+                    ("fx_reverb_enable", 1.0),
+                    ("fx_reverb_mix", 0.2),
+                    ("level", -1.08),
+                ],
+                Some(pluck_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Liquid Acid",
+                &[
+                    ("osc1_table", 6.0),
+                    ("osc1_position", 0.45),
+                    ("osc1_unison", 1.0),
+                    ("voice_mode", 2.0),
+                    ("glide", 0.06),
+                    ("env1_decay", 0.28),
+                    ("env1_sustain", 0.3),
+                    ("env2_attack", 0.002),
+                    ("env2_decay", 0.22),
+                    ("env2_sustain", 0.05),
+                    ("filter1_model", 3.0),
+                    ("filter1_cutoff", 360.0),
+                    ("filter1_resonance", 0.72),
+                    ("filter1_drive", 0.5),
+                    ("fx_dist_enable", 1.0),
+                    ("fx_dist_drive", 11.0),
+                    ("fx_dist_mix", 0.45),
+                    ("fx_delay_enable", 1.0),
+                    ("fx_delay_mix", 0.2),
+                    ("level", -7.62),
+                ],
+                Some(acid_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Formant Growl",
+                &[
+                    ("osc1_table", 4.0),
+                    ("osc1_position", 0.2),
+                    ("osc1_unison", 3.0),
+                    ("osc1_detune", 0.16),
+                    ("osc1_spec_mode", 2.0),
+                    ("osc1_spec_warp", 0.35),
+                    ("sub_enable", 1.0),
+                    ("sub_octave", -1.0),
+                    ("sub_direct", 1.0),
+                    ("sub_level", 0.55),
+                    ("filter1_model", 5.0),
+                    ("filter1_cutoff", 1_100.0),
+                    ("filter1_resonance", 0.55),
+                    ("filter1_morph", 0.15),
+                    ("filter1_drive", 0.4),
+                    ("lfo1_sync", 4.0),
+                    ("fx_dist_enable", 1.0),
+                    ("fx_dist_drive", 12.0),
+                    ("fx_dist_mix", 0.5),
+                    ("fx_ott_enable", 1.0),
+                    ("fx_ott_depth", 0.7),
+                    ("level", -24.6),
+                ],
+                Some(growl_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Glass Shimmer",
+                &[
+                    ("osc1_table", 7.0),
+                    ("osc1_position", 0.4),
+                    ("osc1_unison", 4.0),
+                    ("osc1_detune", 0.12),
+                    ("osc2_enable", 1.0),
+                    ("osc2_table", 15.0),
+                    ("osc2_octave", 1.0),
+                    ("osc2_spec_mode", 7.0),
+                    ("osc2_spec_warp", 0.45),
+                    ("osc2_level", 0.55),
+                    ("env1_attack", 0.03),
+                    ("env1_decay", 0.9),
+                    ("env1_sustain", 0.45),
+                    ("env1_release", 0.85),
+                    ("filter1_cutoff", 6_500.0),
+                    ("filter2_enable", 1.0),
+                    ("filter2_model", 0.0),
+                    ("filter2_morph", 0.55),
+                    ("filter2_cutoff", 3_200.0),
+                    ("filter_routing", 1.0),
+                    ("fx_chorus_enable", 1.0),
+                    ("fx_chorus_mix", 0.35),
+                    ("fx_reverb_enable", 1.0),
+                    ("fx_reverb_size", 0.78),
+                    ("fx_reverb_mix", 0.36),
+                    ("level", -1.67),
+                ],
+                Some(shimmer_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Deep Sub 808",
+                &[
+                    ("osc1_table", 11.0),
+                    ("osc1_position", 0.12),
+                    ("osc1_unison", 1.0),
+                    ("sub_enable", 1.0),
+                    ("sub_shape", 0.0),
+                    ("sub_octave", 0.0),
+                    ("sub_direct", 1.0),
+                    ("sub_level", 0.7),
+                    ("voice_mode", 1.0),
+                    ("glide", 0.05),
+                    ("env1_attack", 0.002),
+                    ("env1_decay", 0.65),
+                    ("env1_sustain", 0.45),
+                    ("env1_release", 0.25),
+                    ("env3_attack", 0.001),
+                    ("env3_decay", 0.045),
+                    ("env3_sustain", 0.0),
+                    ("filter1_cutoff", 420.0),
+                    ("filter1_drive", 0.3),
+                    ("fx_dist_enable", 1.0),
+                    ("fx_dist_drive", 6.0),
+                    ("fx_dist_mix", 0.3),
+                    ("level", -22.38),
+                ],
+                Some(sub808_patch),
+            ),
+            prism_preset(
+                &defaults,
+                "Prism Dreamscape Pad",
+                &[
+                    ("osc1_table", 12.0),
+                    ("osc1_position", 0.35),
+                    ("osc1_unison", 5.0),
+                    ("osc1_detune", 0.24),
+                    ("osc1_stack", 2.0),
+                    ("osc2_enable", 1.0),
+                    ("osc2_table", 3.0),
+                    ("osc2_unison", 4.0),
+                    ("osc2_detune", 0.2),
+                    ("osc2_level", 0.55),
+                    ("env1_attack", 0.38),
+                    ("env1_release", 0.9),
+                    ("filter1_cutoff", 2_200.0),
+                    ("filter1_resonance", 0.2),
+                    ("fx_phaser_enable", 1.0),
+                    ("fx_phaser_rate", 0.28),
+                    ("fx_phaser_mix", 0.32),
+                    ("fx_reverb_enable", 1.0),
+                    ("fx_reverb_size", 0.82),
+                    ("fx_reverb_mix", 0.38),
+                    ("level", -13.23),
+                ],
+                Some(pad_patch),
+            ),
+        ],
+    }
 }
 
 /// Every physical factory patch, flattened in family order for search and other frontends.
@@ -1290,6 +1725,22 @@ pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
         "80s synth drum" => "synth drum simmons hexagonal 80s electronic tom retro",
         "Agogo bells" => "agogo bell brazilian samba latin metal percussion",
         "Woodblock" => "woodblock temple block wood percussion rhythmic",
+        "Prism Init" => "prism wavetable synth serum vital init saw lead pad bass modern",
+        "Prism Hyper Supersaw" => {
+            "prism supersaw edm trance future bass hyper dimension wide synth lead chord"
+        }
+        "Prism Wobble Reese" => {
+            "prism reese wobble bass dubstep dnb ott multiband distortion wavetable"
+        }
+        "Prism Future Chord" => "prism future bass chord supersaw fifths lush synth electronic",
+        "Prism Cyber Pluck" => "prism pluck fm cyber comb synth arpeggio electro pop",
+        "Prism Liquid Acid" => "prism acid 303 ladder squelch resonant techno bassline synth",
+        "Prism Formant Growl" => "prism growl formant dubstep riddim spectral bass ott wavetable",
+        "Prism Glass Shimmer" => {
+            "prism glass shimmer bell spectral shepard ambient crystalline synth"
+        }
+        "Prism Deep Sub 808" => "prism sub 808 trap hiphop bass punch glide low end",
+        "Prism Dreamscape Pad" => "prism pad ambient choir lush phaser reverb atmospheric synth",
         _ => "",
     }
 }
@@ -1309,6 +1760,7 @@ mod tests {
                     || descriptor.id == DrumKit::ID
                     || descriptor.id == AuxPercussion::ID
                     || descriptor.id == BotanicalKit::ID
+                    || descriptor.id == Prism::ID
             })
             .map(|descriptor| descriptor.id.to_string())
             .collect();

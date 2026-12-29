@@ -1635,6 +1635,8 @@ pub struct AurisApp {
     /// The note-roll video window: whether it is open, its preview and what ffmpeg was found.
     pub(crate) video_export: crate::ui::video_export::VideoExportState,
     pub(crate) physical_view: crate::ui::physical_model::PhysicalView,
+    /// Live state for the dedicated Prism synthesiser window.
+    pub(crate) prism_view: crate::ui::prism_ui::PrismView,
     /// The live picture of a resonating effect's strings or body.
     pub(crate) resonance_view: crate::ui::resonance_view::ResonanceView,
     pub(crate) track_grid: crate::ui::track_grid::TrackGrid,
@@ -2147,6 +2149,7 @@ impl AurisApp {
                         this.poll_midi_input(cx);
                         this.poll_visualizer();
                         this.poll_physical_view();
+                        this.poll_prism_view();
                         this.poll_resonance_view();
                         this.poll_track_grid();
                         this.poll_mixer_signals();
@@ -2266,6 +2269,7 @@ impl AurisApp {
             visualizer: Default::default(),
             video_export: Default::default(),
             physical_view: Default::default(),
+            prism_view: Default::default(),
             resonance_view: Default::default(),
             track_grid: Default::default(),
             timbre_map: Default::default(),
