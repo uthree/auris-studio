@@ -1,6 +1,7 @@
 //! Device-wide VOICEVOX resources. The picker and network only write to private staging.
 use super::{PianoRoll, button, picked_voice_folder, ui_language};
 use crate::gpui::{Context, Div, div, prelude::*, px};
+use crate::voice_import;
 use auris_i18n::Key;
 use auris_session::{voice_download::Transfer, voice_setup};
 use std::{
@@ -14,6 +15,7 @@ use std::{
 pub(super) struct Library {
     models: Vec<String>,
     dictionary: bool,
+    repair_dictionary: bool,
     bundled: bool,
     progress: Option<Arc<Transfer>>,
     pub(super) deleting: Option<String>,
@@ -45,17 +47,16 @@ impl PianoRoll {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|p| {
-                p.path()
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("vvm"))
-            })
+            .filter(|p| voice_import::is_model(&p.path()))
             .map(|p| p.file_name().to_string_lossy().into_owned())
             .collect();
         models.sort();
         self.singer.library.models = models;
-        self.singer.library.dictionary = root.join("open_jtalk_dic").is_dir()
-            || root.with_file_name("VoicevoxDictionary").is_dir();
+        let cache = root.with_file_name("VoicevoxDictionary");
+        self.singer.library.dictionary =
+            voice_import::dictionary_ready(&root, &cache, !self.singer.library.models.is_empty());
+        self.singer.library.repair_dictionary = !self.singer.library.dictionary
+            && (cache.exists() || !self.singer.library.models.is_empty());
         self.singer.library.deleting = None;
     }
 
@@ -114,6 +115,9 @@ impl PianoRoll {
                     })),
             );
         if !library.dictionary {
+            if library.repair_dictionary {
+                panel = panel.child(Key::MobileVvmRepair.get(lang));
+            }
             panel = panel
                 .child(action(
                     "download-dict",
@@ -178,7 +182,7 @@ impl PianoRoll {
                     ),
             );
         }
-        panel.when(voice_setup::voicevox_core_installed(), |p| {
+        panel.when(library.dictionary && !library.models.is_empty(), |p| {
             p.child(
                 button("settings-local", Key::BrowserSetupVoicevox.get(lang))
                     .min_h(px(44.))
@@ -333,19 +337,19 @@ fn run(
     dictionary: bool,
     tr: &Transfer,
 ) -> crate::editor::Result<bool> {
+    let lang = ui_language();
+    let install_dictionary = |source: &Path| {
+        voice_import::install_dictionary(source, root, cache, lang, |folder| {
+            Ok(voice_setup::amend_voicevox_core_models(folder, None)?)
+        })
+    };
     let candidate = stage.join("candidate");
     let folder = if matches!(job, Action::Folder) {
         picked_voice_folder(stage)?
     } else {
         if matches!(job, Action::ImportDictionary) {
             let source = picked_voice_folder(stage)?;
-            for name in ["sys.dic", "char.bin", "unk.dic", "matrix.bin"] {
-                if !source.join(name).is_file() {
-                    return Err(format!("Open JTalk: {name}").into());
-                }
-            }
-            fs::rename(source, cache)?;
-            return Ok(false);
+            return install_dictionary(&source);
         }
         fs::create_dir(&candidate)?;
         candidate
@@ -354,24 +358,11 @@ fn run(
         Action::Official | Action::Dictionary => {
             tr.download(&folder, !dictionary, matches!(job, Action::Official))?;
             if matches!(job, Action::Dictionary) {
-                fs::rename(folder.join("open_jtalk_dic"), cache)?;
-                return Ok(false);
+                return install_dictionary(&folder.join("open_jtalk_dic"));
             }
         }
         Action::Files => {
-            let selection = batch.ok_or("Missing VVM selection")?;
-            let paths = if selection.is_dir() {
-                crate::editor::sample_paths(&selection)?
-            } else {
-                vec![selection]
-            };
-            for path in paths {
-                let target = folder.join(path.file_name().ok_or("Missing VVM name")?);
-                if target.exists() {
-                    return Err("Duplicate VVM name".into());
-                }
-                fs::rename(path, target)?;
-            }
+            voice_import::stage_files(batch, &folder, root, lang)?;
         }
         Action::Remove(name) => {
             let mut models = fs::read_dir(root)?.flatten().filter(|p| {
@@ -380,7 +371,7 @@ fn run(
                     .is_some_and(|e| e.eq_ignore_ascii_case("vvm"))
             });
             if !models.any(|p| p.file_name() == name.as_str()) {
-                return Err("Model library changed".into());
+                return Err(Key::MobileVvmChanged.get(lang).into());
             }
             if !fs::read_dir(root)?.flatten().any(|p| {
                 p.file_name() != name.as_str()
@@ -397,24 +388,22 @@ fn run(
         Action::Folder => {
             // An additive import must not silently replace the installed dictionary.
             let dict = folder.join("open_jtalk_dic");
-            if root.join("open_jtalk_dic").is_dir() && dict.is_dir() {
+            if voice_import::dictionary(&root.join("open_jtalk_dic"), lang).is_ok() && dict.is_dir()
+            {
                 let ignored = tempfile::tempdir_in(stage)?;
                 fs::rename(dict, ignored.path().join("open_jtalk_dic"))?;
             }
         }
         Action::ImportDictionary => unreachable!(),
     }
-    if !fs::read_dir(&folder)?.flatten().any(|p| {
-        p.path()
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("vvm"))
-    }) {
-        return Err(Key::MobileVoiceFolder.get(ui_language()).into());
-    }
-    if !root.is_dir() && !folder.join("open_jtalk_dic").is_dir() {
+    voice_import::check_folder(&folder, root, lang)?;
+    if folder.join("open_jtalk_dic").is_dir() {
+        voice_import::dictionary(&folder.join("open_jtalk_dic"), lang)?;
+    } else if voice_import::dictionary(&root.join("open_jtalk_dic"), lang).is_err() {
         if !cache.is_dir() {
-            return Err(Key::MobileVoiceFolder.get(ui_language()).into());
+            return Err(Key::MobileVvmNeedDict.get(lang).into());
         }
+        voice_import::dictionary(cache, lang)?;
         let dest = folder.join("open_jtalk_dic");
         fs::create_dir(&dest)?;
         for entry in fs::read_dir(cache)? {

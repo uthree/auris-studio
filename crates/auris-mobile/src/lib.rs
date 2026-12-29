@@ -63,6 +63,8 @@ mod document_result;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod projects;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod voice_import;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod workspace_files;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
