@@ -1232,6 +1232,7 @@ impl PianoRoll {
         self.versions = Default::default();
         self.envelope_drag = None;
         self.performance_added.clear();
+        self.chain = Default::default();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;

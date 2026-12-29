@@ -243,6 +243,7 @@ pub(super) fn panel(
     editor: &Editor,
     added: &[(ClipId, Technique)],
     preview: Option<Preview>,
+    chain: &super::performance_chain::State,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let lang = ui_language();
@@ -265,7 +266,9 @@ pub(super) fn panel(
     let revision = session.revision();
     let stack = session.clip_transforms(clip).unwrap_or_default();
     let stack = stack.as_slice();
-    rows = rows.child(format!("{} · {}", track.name, midi.name));
+    rows = rows
+        .child(format!("{} · {}", track.name, midi.name))
+        .child(super::performance_chain::panel(editor, clip, chain, cx));
     use PerformDial::*;
     let mut details = Vec::new();
     for technique in techniques_shown(family, stack, &added_for(added, clip)) {
@@ -528,15 +531,7 @@ pub(super) fn panel(
             );
         }
     }
-    rows.when(!stack.is_empty(), |rows| {
-        rows.child(
-            button("perform-freeze", Key::PerformFreeze.get(lang))
-                .flex_shrink_0()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|editor| editor.freeze_performance(clip), cx)
-                })),
-        )
-    })
+    rows
 }
 
 #[cfg(test)]

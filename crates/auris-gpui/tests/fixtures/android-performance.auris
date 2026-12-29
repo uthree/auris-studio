@@ -1,0 +1,129 @@
+{
+  "format_version": 45,
+  "saved_by": "0.31.0",
+  "name": "Untitled",
+  "sample_rate": 48000.0,
+  "tempo_map": {
+    "points": [
+      {
+        "tick": 0,
+        "bpm": 120.0
+      }
+    ]
+  },
+  "signatures": {
+    "points": [
+      {
+        "tick": 0,
+        "signature": {
+          "numerator": 4,
+          "denominator": 4
+        }
+      }
+    ]
+  },
+  "harmony": {
+    "keys": {
+      "points": [
+        {
+          "tick": 0,
+          "key": "C major"
+        }
+      ]
+    },
+    "chords": {
+      "points": []
+    }
+  },
+  "sections": {
+    "points": []
+  },
+  "automation": [],
+  "tracks": [
+    {
+      "id": 1,
+      "name": "Piano",
+      "color": 5217758,
+      "height": 72.0,
+      "kind": {
+        "type": "instrument",
+        "instrument_id": "auris.physical.piano",
+        "instrument_state": {
+          "params": {}
+        },
+        "clips": [
+          {
+            "id": 2,
+            "name": "Piano",
+            "start": 0,
+            "length": 3840,
+            "notes": [],
+            "muted": false,
+            "length_is_explicit": false,
+            "loop_end": 0,
+            "transforms": [
+              {
+                "id": 2,
+                "enabled": true,
+                "transform": {
+                  "kind": "swing",
+                  "percent": 58,
+                  "subdivision": "eighth"
+                }
+              },
+              {
+                "id": 1,
+                "enabled": false,
+                "transform": {
+                  "kind": "swing",
+                  "percent": 69,
+                  "subdivision": "sixteenth"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "mixer": {
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "mute": false,
+        "solo": false,
+        "effects": [],
+        "target_lufs": null
+      },
+      "outputs": [
+        {
+          "to": "master"
+        }
+      ]
+    }
+  ],
+  "master": {
+    "gain_db": 0.0,
+    "pan": 0.0,
+    "mute": false,
+    "solo": false,
+    "effects": [],
+    "target_lufs": null
+  },
+  "mixer_graph_view": {
+    "nodes": {},
+    "zoom": 1.0,
+    "pan_x": 0.0,
+    "pan_y": 0.0
+  },
+  "audio_sources": {},
+  "soundfonts": {},
+  "loop_region": [
+    0,
+    3840
+  ],
+  "loop_enabled": true,
+  "punch_region": null,
+  "punch_enabled": false,
+  "metronome": false,
+  "count_in_bars": 0,
+  "grid": 240,
+  "next_id": 3
+}
