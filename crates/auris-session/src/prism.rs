@@ -9,6 +9,7 @@ use std::path::Path;
 use auris_core::TrackId;
 use auris_core::synth_monitor::SYNTH_OSC_COUNT;
 
+pub use auris_synth::prism::envelope::shape_curve;
 pub use auris_synth::prism::filter::{FilterModel, FilterRouting};
 pub use auris_synth::prism::fx_rack::{FX_SLOT_COUNT, FxKind};
 pub use auris_synth::prism::lfo::{MAX_MSEG_POINTS, MsegPoint, MsegPreset, MsegShape};

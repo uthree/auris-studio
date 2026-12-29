@@ -109,6 +109,7 @@ pub mod plugin_editor;
 pub mod plugin_window;
 pub(crate) mod preference_form;
 mod preset_picker;
+mod prism_graphs;
 mod prism_lfo;
 pub(crate) mod prism_ui;
 mod prism_wave;

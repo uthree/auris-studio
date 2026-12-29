@@ -217,12 +217,16 @@ mod motion;
 mod motion_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
 mod numbers;
+#[path = "gpui_osc.rs"]
+mod osc;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
 mod preview_timeline;
+#[path = "../../auris-gpui/src/ui/prism_graphs.rs"]
+mod prism_graphs;
 #[path = "../../auris-gpui/src/ui/prism_lfo.rs"]
 mod prism_lfo;
 #[path = "../../auris-gpui/src/ui/prism_wave.rs"]
@@ -521,6 +525,7 @@ pub(super) struct PianoRoll {
     signal_flow: Option<signal_flow::SignalFlow>,
     prism_lfo: lfo::View,
     prism_osc: usize,
+    prism_section: osc::Section,
     prism_frame: usize,
     prism_page: Option<(auris_session::prelude::TrackId, controls::PrismPage)>,
     master_mixer: bool,
@@ -984,6 +989,7 @@ impl PianoRoll {
             signal_flow: None,
             prism_lfo: Default::default(),
             prism_osc: 0,
+            prism_section: osc::Section::Osc(0),
             prism_frame: 0,
             prism_page: None,
             master_mixer: false,

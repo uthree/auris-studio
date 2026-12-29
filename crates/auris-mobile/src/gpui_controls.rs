@@ -11,6 +11,7 @@ mod wavetable;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PrismPage {
+    Main,
     Parameters,
     Matrix,
     Effects,
@@ -733,11 +734,19 @@ impl PianoRoll {
                     .prism_page
                     .filter(|(id, _)| prism && *id == track)
                     .map(|(_, page)| page)
-                    .unwrap_or(PrismPage::Parameters);
+                    .unwrap_or(if prism {
+                        PrismPage::Main
+                    } else {
+                        PrismPage::Parameters
+                    });
                 let content = content.when(prism, |list| {
                     list.child(
                         div().flex().flex_wrap().gap(px(6.)).children(
                             [
+                                (
+                                    PrismPage::Main,
+                                    Key::PrismTabMain.get(ui_language()).to_string(),
+                                ),
                                 (PrismPage::Parameters, Panel::Parameters.label().to_string()),
                                 (
                                     PrismPage::Matrix,
@@ -784,7 +793,15 @@ impl PianoRoll {
                             )),
                     )
                 });
-                if page == PrismPage::Lfo {
+                if page == PrismPage::Main {
+                    content.child(super::osc::panel(
+                        editor,
+                        &parameters,
+                        self.parameter_preview,
+                        self.prism_section,
+                        cx,
+                    ))
+                } else if page == PrismPage::Lfo {
                     content.child(super::lfo::panel(
                         editor,
                         &parameters,
