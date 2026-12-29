@@ -53,7 +53,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void previewSearch(String value);
-    private static native void updateTextConfiguration(float logicalPixels, String languageTag, boolean dark, int theme);
+    private static native void updateTextConfiguration(float logicalPixels, String languageTag, boolean followsSystem, boolean dark, int theme);
     private static native void composerHeight(int heightDp);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
@@ -222,7 +222,7 @@ public final class SketchActivity extends NativeActivity {
         if (refreshActionLanguage != null) refreshActionLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
-            getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
+            aurisLocale().toLanguageTag(), languageChoice().isEmpty(), dark, themeChoice(this));
     }
 
     @Override
@@ -267,7 +267,7 @@ public final class SketchActivity extends NativeActivity {
             target.setTitle(title.get());
             target.getButton(AlertDialog.BUTTON_POSITIVE).setText(positive.get());
             Button cancel = target.getButton(AlertDialog.BUTTON_NEGATIVE);
-            if (cancel != null) cancel.setText(getString(android.R.string.cancel));
+            if (cancel != null) cancel.setText(dialogString(android.R.string.cancel));
         };
         target.setOnDismissListener(dialog -> {
             if (actionDialog == dialog) {
@@ -301,7 +301,7 @@ public final class SketchActivity extends NativeActivity {
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
             if (actionDialog != null) return;
             AlertDialog confirm = systemDialog(this).setTitle(label.get()).setMessage(value)
-                    .setNegativeButton(android.R.string.cancel, null)
+                    .setNegativeButton(dialogString(android.R.string.cancel), null)
                     .setPositiveButton(label.get(), (dialog, which) -> {
                         if (!openWebPage(value)) {
                             android.widget.Toast.makeText(this, failure.get(),
@@ -1063,7 +1063,7 @@ public final class SketchActivity extends NativeActivity {
             planDialog = target;
             refreshPlanLanguage = () -> {
                 try {
-                    String tag = getResources().getConfiguration().getLocales().get(0).toLanguageTag();
+                    String tag = aurisLocale().toLanguageTag();
                     org.json.JSONObject labels = new org.json.JSONObject(planLabels(tag));
                     title.setText(labels.getString("title"));
                     message.setText(labels.getString("message"));
@@ -1109,6 +1109,31 @@ public final class SketchActivity extends NativeActivity {
 
     public void writeAgentCredential(String endpoint, String credential) {
         AgentCredentials.write(this, endpoint, credential);
+    }
+
+    private String languageChoice() {
+        return getSharedPreferences("appearance", MODE_PRIVATE).getString("language", "");
+    }
+
+    // Resolve the same language for GPUI and native controls without recreating the Activity.
+    Locale aurisLocale() {
+        String choice = languageChoice();
+        return choice.isEmpty() ? getResources().getConfiguration().getLocales().get(0)
+                : Locale.forLanguageTag(choice);
+    }
+
+    private String dialogString(int resource) {
+        if (languageChoice().isEmpty()) return getString(resource);
+        Configuration override = new Configuration();
+        override.setLocale(aurisLocale());
+        return createConfigurationContext(override).getString(resource);
+    }
+
+    public void setAurisLanguage(String tag) {
+        runOnUiThread(() -> {
+            getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("language", tag).apply();
+            publishTextConfiguration();
+        });
     }
 
     // Keep the default independent of the device until the user opts into system colours.
@@ -1224,7 +1249,7 @@ public final class SketchActivity extends NativeActivity {
     private Runnable refreshDialogLanguage;
 
     private String translationCode(org.json.JSONObject labels, String fallback) {
-        java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
+        Locale locale = aurisLocale();
         if (labels.has(locale.toLanguageTag())) return locale.toLanguageTag();
         return labels.has(locale.getLanguage()) ? locale.getLanguage() : fallback;
     }
@@ -1483,7 +1508,7 @@ public final class SketchActivity extends NativeActivity {
                             input.setSelection(input.length());
                         } else {
                             request = ++nextBriefRequest;
-                            assist.setContentDescription(getString(android.R.string.cancel));
+                            assist.setContentDescription(dialogString(android.R.string.cancel));
                             assist.setText("...  \u00d7");
                             requestBriefSuggestion(request, input.getText().toString());
                         }
@@ -1501,7 +1526,7 @@ public final class SketchActivity extends NativeActivity {
                 Brief brief = new Brief();
                 labels.updateAssist = () -> {
                     if (brief.request != 0) {
-                        assist.setContentDescription(getString(android.R.string.cancel));
+                        assist.setContentDescription(dialogString(android.R.string.cancel));
                     } else if (brief.suffix == null) {
                         assist.setText(labels.active.optString("suggest"));
                     }
@@ -1661,13 +1686,13 @@ public final class SketchActivity extends NativeActivity {
         LinearLayout actions = new LinearLayout(context);
         actions.setGravity(android.view.Gravity.END);
         Button cancel = new Button(context, null, android.R.attr.borderlessButtonStyle);
-        cancel.setText(android.R.string.cancel);
+        cancel.setText(dialogString(android.R.string.cancel));
         Button accept = new Button(context, null, android.R.attr.borderlessButtonStyle);
-        accept.setText(android.R.string.ok);
+        accept.setText(dialogString(android.R.string.ok));
         refreshDialogLanguage = () -> {
             description.setText(title.get());
-            cancel.setText(getString(android.R.string.cancel));
-            accept.setText(getString(android.R.string.ok));
+            cancel.setText(dialogString(android.R.string.cancel));
+            accept.setText(dialogString(android.R.string.ok));
         };
         minimumTouchTarget(cancel);
         minimumTouchTarget(accept);
@@ -1841,9 +1866,9 @@ public final class SketchActivity extends NativeActivity {
     private String inputAction(EditText input) {
         int action = input.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
         if (action == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT) {
-            return nextFieldLabel(getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+            return nextFieldLabel(aurisLocale().toLanguageTag());
         }
-        return getString(android.R.string.ok);
+        return dialogString(android.R.string.ok);
     }
 
     private Runnable dialogRefresh(AlertDialog target, EditText input,
@@ -1858,7 +1883,7 @@ public final class SketchActivity extends NativeActivity {
             input.setHint(heading);
             if (split >= 0) target.setMessage(updated.substring(split + 1));
             if (midiHint != null && input.getError() != null) input.setError(midiHint.get());
-            target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
+            target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(dialogString(android.R.string.cancel));
             target.getButton(AlertDialog.BUTTON_POSITIVE).setText(inputAction(input));
         };
     }
@@ -1923,8 +1948,8 @@ public final class SketchActivity extends NativeActivity {
                     .setTitle(detail < 0 ? title : title.substring(0, detail))
                     .setMessage(detail < 0 ? null : title.substring(detail + 1))
                     .setView(content)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok, (d, which) -> {
+                    .setNegativeButton(dialogString(android.R.string.cancel), null)
+                    .setPositiveButton(dialogString(android.R.string.ok), (d, which) -> {
                         textDialog = null;
                         finishTextInput(true, input.getText().toString());
                     })

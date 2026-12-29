@@ -1,13 +1,22 @@
 use auris_i18n::Language;
 
 #[cfg(target_os = "android")]
-static DEVICE_LANGUAGE: std::sync::RwLock<Option<Language>> = std::sync::RwLock::new(None);
+static UI_LANGUAGE: std::sync::RwLock<Option<(Language, bool)>> = std::sync::RwLock::new(None);
 
 #[cfg(target_os = "android")]
-pub(super) fn update_language(tag: &str) -> bool {
+fn language_choice() -> Option<Language> {
+    UI_LANGUAGE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .and_then(|(language, follows_system)| (!follows_system).then_some(language))
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn update_language(tag: &str, follows_system: bool) -> bool {
     let language = Language::from_locale(tag).unwrap_or_default();
-    let mut current = DEVICE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner());
-    current.replace(language) != Some(language)
+    let mut current = UI_LANGUAGE.write().unwrap_or_else(|e| e.into_inner());
+    let next = (language, follows_system);
+    current.replace(next) != Some(next)
 }
 
 pub(crate) fn open_project_first() -> &'static str {
@@ -26,9 +35,10 @@ fn failure_text(error: &(dyn std::error::Error + 'static)) -> String {
 pub(crate) fn ui_language() -> Language {
     #[cfg(target_os = "android")]
     {
-        DEVICE_LANGUAGE
+        UI_LANGUAGE
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .map(|(language, _)| language)
             .unwrap_or_default()
     }
     #[cfg(not(target_os = "android"))]
