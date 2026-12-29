@@ -147,10 +147,29 @@ impl ProjectLibrary {
         Ok(())
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn autosave_enabled(&self) -> bool {
+        self.options.autosave
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn save_autosave_preference(&mut self, enabled: bool) -> Result<()> {
+        let mut file = NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(file.as_file_mut(), &enabled)?;
+        file.persist(self.root.join("Autosave.json"))?;
+        self.options.autosave = enabled;
+        Ok(())
+    }
+
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
         #[cfg(target_os = "android")]
         auris_session::voice_setup::set_voicevox_core_directory(root.join("VoicevoxCore"));
         let mut options = options;
+        if let Ok(data) = fs::read(root.join("Autosave.json"))
+            && let Ok(enabled) = serde_json::from_slice(&data)
+        {
+            options.autosave = enabled;
+        }
         if let Ok(data) = fs::read(root.join("AudioPreferences.json"))
             && let Ok(audio) = serde_json::from_slice(&data)
         {
@@ -909,6 +928,33 @@ mod tests {
         assert_eq!(fs::read(current.document()).unwrap(), current_bytes);
         assert_eq!(library.startup().unwrap().document(), current.document());
         assert_eq!(library.open(&old_id).unwrap().document(), restored.document);
+    }
+
+    #[test]
+    fn autosave_preference_survives_restart_and_defaults_on_corrupt_data() {
+        let root = tempfile::tempdir().unwrap();
+        let reopen = || {
+            let mut options = SessionOptions::headless();
+            options.autosave = true;
+            options.recovery_directory = Some(root.path().join("Recovery"));
+            ProjectLibrary::new(root.path().into(), options)
+        };
+        let mut library = reopen();
+        assert!(library.autosave_enabled());
+        library.save_autosave_preference(false).unwrap();
+        assert!(
+            !library
+                .create("First")
+                .unwrap()
+                .session()
+                .autosave_enabled()
+        );
+        let mut library = reopen();
+        assert!(!library.startup().unwrap().session().autosave_enabled());
+        library.save_autosave_preference(true).unwrap();
+        assert!(reopen().options.autosave);
+        fs::write(root.path().join("Autosave.json"), b"broken").unwrap();
+        assert!(reopen().options.autosave);
     }
 
     #[test]

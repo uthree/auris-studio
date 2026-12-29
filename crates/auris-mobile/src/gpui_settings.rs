@@ -168,6 +168,52 @@ impl PianoRoll {
                     })),
             );
         }
+        if let Some(projects) = &self.projects {
+            let enabled = projects.autosave_enabled();
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().child(Key::Autosave.get(lang)))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette().muted))
+                                    .child(Key::MobileAutosaveNote.get(lang)),
+                            ),
+                    )
+                    .child(
+                        button(
+                            "settings-autosave",
+                            if enabled { Key::ValueOn } else { Key::ValueOff }.get(lang),
+                        )
+                        .min_h(px(48.))
+                        .when(enabled, |b| b.bg(rgb(palette().selected)))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let Some(projects) = &mut view.projects else {
+                                return;
+                            };
+                            let enabled = !projects.autosave_enabled();
+                            match projects.save_autosave_preference(enabled) {
+                                Ok(()) => {
+                                    view.autosave.reset();
+                                    if let Ok(editor) = &mut view.editor {
+                                        editor.set_autosave(enabled);
+                                    }
+                                }
+                                Err(error) => view.message = Some(error.to_string().into()),
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            );
+        }
         let link = |id: &'static str, key: Key| {
             div()
                 .id(id)
