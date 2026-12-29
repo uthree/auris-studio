@@ -1979,25 +1979,25 @@ public final class SketchActivity extends NativeActivity {
 
     private long backTarget;
     private Object backCallback;
-    private static native void activateChooser(long token, int action);
-    private long chooserToken;
-    private FrameLayout chooserLayer;
-    private boolean chooserUp, chooserDown;
+    private static native void activateAccessibleControl(long token, int action);
+    private long accessTokenForScreen;
+    private FrameLayout accessLayer;
+    private boolean canScrollUp, canScrollDown;
 
     // GPUI handles ordinary touches. These transparent peers supply Android's
     // accessibility tree with the clipped bounds and labels of the same controls.
-    private final class ChooserButton extends android.view.View {
+    private final class AccessibleButton extends android.view.View {
         final long token;
         final int action;
 
-        ChooserButton(long token, int action) {
+        AccessibleButton(long token, int action) {
             super(SketchActivity.this);
             this.token = token;
             this.action = action;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             setOnClickListener(v -> {
-                if (chooserToken == token && chooserLayer != null && isShown()) {
-                    activateChooser(token, action);
+                if (accessTokenForScreen == token && accessLayer != null && isShown()) {
+                    activateAccessibleControl(token, action);
                 }
             });
         }
@@ -2009,41 +2009,41 @@ public final class SketchActivity extends NativeActivity {
         @Override public void onInitializeAccessibilityNodeInfo(
                 android.view.accessibility.AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
-            info.setScrollable(chooserUp || chooserDown);
-            if (chooserUp) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
-            if (chooserDown) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            info.setScrollable(canScrollUp || canScrollDown);
+            if (canScrollUp) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+            if (canScrollDown) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
         }
 
         @Override public boolean performAccessibilityAction(int id, Bundle args) {
-            if (chooserToken != token || chooserLayer == null || !isShown()) return false;
-            if (chooserUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
-                activateChooser(token, -1);
+            if (accessTokenForScreen != token || accessLayer == null || !isShown()) return false;
+            if (canScrollUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                activateAccessibleControl(token, -1);
                 return true;
             }
-            if (chooserDown && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
-                activateChooser(token, -2);
+            if (canScrollDown && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                activateAccessibleControl(token, -2);
                 return true;
             }
             return super.performAccessibilityAction(id, args);
         }
     }
 
-    public void setChooserNodes(long token, String data) {
+    public void setAccessibleControls(long token, String data) {
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || token < chooserToken) return;
-            if ((token != chooserToken || data.isEmpty()) && chooserLayer != null) {
-                ((android.view.ViewGroup) chooserLayer.getParent()).removeView(chooserLayer);
-                chooserLayer = null;
+            if (isFinishing() || isDestroyed() || token < accessTokenForScreen) return;
+            if ((token != accessTokenForScreen || data.isEmpty()) && accessLayer != null) {
+                ((android.view.ViewGroup) accessLayer.getParent()).removeView(accessLayer);
+                accessLayer = null;
             }
-            chooserToken = token;
+            accessTokenForScreen = token;
             if (data.isEmpty()) return;
             try {
                 org.json.JSONArray frame = new org.json.JSONArray(data);
-                chooserUp = frame.getBoolean(0);
-                chooserDown = frame.getBoolean(1);
+                canScrollUp = frame.getBoolean(0);
+                canScrollDown = frame.getBoolean(1);
                 org.json.JSONArray nodes = frame.getJSONArray(2);
-                if (chooserLayer == null) {
-                    chooserLayer = new FrameLayout(this) {
+                if (accessLayer == null) {
+                    accessLayer = new FrameLayout(this) {
                         private final int[] origin = new int[2];
 
                         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -2063,38 +2063,39 @@ public final class SketchActivity extends NativeActivity {
                             return false;
                         }
                     };
-                    chooserLayer.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                    addContentView(chooserLayer, new FrameLayout.LayoutParams(-1, -1));
+                    accessLayer.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    addContentView(accessLayer, new FrameLayout.LayoutParams(-1, -1));
                 }
-                for (int i = 0; i < chooserLayer.getChildCount(); i++) {
-                    android.view.View child = chooserLayer.getChildAt(i);
+                for (int i = 0; i < accessLayer.getChildCount(); i++) {
+                    android.view.View child = accessLayer.getChildAt(i);
                     child.setTag(Boolean.FALSE);
                 }
                 for (int i = 0; i < nodes.length(); i++) {
                     org.json.JSONArray node = nodes.getJSONArray(i);
                     int action = node.getInt(0);
-                    ChooserButton peer = null;
-                    for (int j = 0; j < chooserLayer.getChildCount(); j++) {
-                        ChooserButton candidate = (ChooserButton) chooserLayer.getChildAt(j);
+                    AccessibleButton peer = null;
+                    for (int j = 0; j < accessLayer.getChildCount(); j++) {
+                        AccessibleButton candidate = (AccessibleButton) accessLayer.getChildAt(j);
                         if (candidate.action == action) peer = candidate;
                     }
                     if (peer == null) {
-                        peer = new ChooserButton(token, action);
-                        chooserLayer.addView(peer);
+                        peer = new AccessibleButton(token, action);
+                        accessLayer.addView(peer);
                     }
                     peer.setTag(Boolean.TRUE);
                     peer.setContentDescription(node.getString(1));
+                    peer.setSelected(node.getBoolean(6));
                     FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(
                         node.getInt(4), node.getInt(5));
                     bounds.leftMargin = node.getInt(2);
                     bounds.topMargin = node.getInt(3);
                     peer.setLayoutParams(bounds);
                 }
-                for (int i = chooserLayer.getChildCount() - 1; i >= 0; i--) {
-                    if (chooserLayer.getChildAt(i).getTag() == Boolean.FALSE) chooserLayer.removeViewAt(i);
+                for (int i = accessLayer.getChildCount() - 1; i >= 0; i--) {
+                    if (accessLayer.getChildAt(i).getTag() == Boolean.FALSE) accessLayer.removeViewAt(i);
                 }
             } catch (org.json.JSONException invalid) {
-                Log.w("Auris", "Invalid chooser accessibility tree");
+                Log.w("Auris", "Invalid accessibility tree");
             }
         });
     }

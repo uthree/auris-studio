@@ -56,6 +56,9 @@ use crate::{
 mod projects;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_access.rs"]
+mod access;
+#[cfg(target_os = "android")]
 #[path = "gpui_settings.rs"]
 mod settings;
 #[cfg(target_os = "android")]
@@ -430,6 +433,8 @@ pub(super) struct PianoRoll {
     startup_from_editor: bool,
     #[cfg(target_os = "android")]
     startup_keys: startup::Selection,
+    #[cfg(target_os = "android")]
+    accessibility: access::State,
     #[cfg(target_os = "android")]
     android_app: android_activity::AndroidApp,
     #[cfg(target_os = "android")]
@@ -865,6 +870,8 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             startup_keys: startup::Selection::default(),
             #[cfg(target_os = "android")]
+            accessibility: access::State::default(),
+            #[cfg(target_os = "android")]
             android_app,
             #[cfg(target_os = "android")]
             back: back::Navigation::new(window, cx),
@@ -1279,12 +1286,12 @@ impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "android")]
         {
-            self.startup_keys.rendered = false;
+            self.accessibility.rendered = false;
         }
         let panel = self.render_surface(window, cx);
         #[cfg(target_os = "android")]
-        if !self.startup_keys.rendered {
-            self.startup_keys.access.take();
+        if !self.accessibility.rendered {
+            self.accessibility.bridge.take();
         }
         panel
     }

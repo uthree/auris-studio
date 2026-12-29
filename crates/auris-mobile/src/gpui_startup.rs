@@ -7,9 +7,6 @@ use super::{Panel, PianoRoll, button, ui_language};
 #[path = "../../auris-gpui/src/ui/start_navigation.rs"]
 pub(super) mod navigation;
 
-#[path = "gpui_startup_access.rs"]
-pub(super) mod access;
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Choice {
     Settings,
@@ -33,8 +30,6 @@ const ORDER: [Choice; 6] = [
 #[derive(Default)]
 pub(super) struct Selection {
     current: Choice,
-    pub(super) rendered: bool,
-    pub(super) access: Option<access::Bridge>,
     scroll: crate::gpui::ScrollHandle,
 }
 
@@ -119,6 +114,12 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn startup_access_action(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(choice) = ORDER.get(id) {
+            self.activate_startup(*choice, cx);
+        }
+    }
+
     fn activate_startup(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if !self.startup_open
             || self.document_transfer.is_some()
@@ -184,12 +185,9 @@ impl PianoRoll {
         cx: &Context<Self>,
     ) -> Div {
         let lang = ui_language();
-        self.startup_keys.rendered = true;
-        let bridge = self
-            .startup_keys
-            .access
-            .get_or_insert_with(|| access::Bridge::new(cx));
-        let frame = bridge.frame();
+        let frame = self
+            .accessibility
+            .frame(None, self.startup_keys.scroll.clone(), cx);
         let mark = |button: Stateful<Div>, choice| {
             let key = match choice {
                 Choice::Settings => Key::Settings,
@@ -204,7 +202,7 @@ impl PianoRoll {
                 Choice::Workshop => format!("{}. {}", key.get(lang), Key::ChooseAiHelp.get(lang)),
                 _ => key.get(lang).to_owned(),
             };
-            let button = frame.mark(button, choice, label);
+            let button = frame.mark(button, choice as usize, label, false);
             button
                 .border_2()
                 .border_color(if self.startup_keys.current == choice {
@@ -336,8 +334,6 @@ impl PianoRoll {
                         .children(self.message.clone()),
                 ),
         );
-        panel
-            .relative()
-            .child(frame.publish(self.startup_keys.scroll.clone()))
+        panel.relative().child(frame.publish())
     }
 }
