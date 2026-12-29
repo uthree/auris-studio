@@ -12,8 +12,8 @@ use crate::{
     ElectroStyle, Model, Organ, Physical,
 };
 use crate::{
-    BodyResonance, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb, SympatheticStrings,
-    TapeEcho, TubeStage, Wavetable, WavetablePatch,
+    BodyResonance, GuitarCabinet, PlateReverb, Prism, RotarySpeaker, SpringReverb,
+    SympatheticStrings, TapeEcho, TubeStage, Wavetable, WavetablePatch,
 };
 
 /// Installs the built-in instruments into a registry.
@@ -45,6 +45,7 @@ impl PluginPack for SynthPack {
         for patch in WavetablePatch::ALL {
             registry.register_instrument(move || Box::new(Wavetable::new(patch)));
         }
+        registry.register_instrument(|| Box::new(Prism::new()));
         for patch in BoomPatch::ALL {
             registry.register_instrument(move || Box::new(BoomBass::new(patch)));
         }
@@ -197,6 +198,7 @@ mod tests {
                 "auris.synth.pad",
                 "auris.synth.percussion",
                 "auris.synth.pluck",
+                "auris.synth.prism",
                 "auris.synth.pwm_strings",
                 "auris.synth.reese_bass",
                 "auris.synth.sfx",
@@ -207,7 +209,7 @@ mod tests {
                 "auris.synth.wavetable"
             ]
         );
-        assert_eq!(registry.instruments().count(), 66);
+        assert_eq!(registry.instruments().count(), 67);
         // The effects modelled the way the instruments are, beside the instruments.
         let effects: Vec<&str> = registry.effects().map(|d| d.id.as_ref()).collect();
         assert_eq!(
@@ -285,7 +287,8 @@ mod tests {
                 || id == crate::BotanicalKit::ID
                 || id.starts_with("auris.synth.gm_")
                 || crate::AnalogPatch::from_id(&id).is_some_and(|p| !p.is_mono())
-                || WavetablePatch::from_id(&id).is_some_and(|p| !p.is_mono());
+                || WavetablePatch::from_id(&id).is_some_and(|p| !p.is_mono())
+                || id == Prism::ID;
             if stereo {
                 assert!(buffer.channel(1).iter().all(|s| s.is_finite()));
                 assert!(

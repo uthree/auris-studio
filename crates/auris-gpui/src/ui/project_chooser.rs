@@ -175,6 +175,19 @@ impl AurisApp {
             return;
         };
         match event.keystroke.key.as_str() {
+            key @ ("up" | "down") if chooser.page == ChooserPage::New => {
+                let mods = event.keystroke.modifiers;
+                let Some(index) = super::start_navigation::next(
+                    usize::from(chooser.ai),
+                    2,
+                    key,
+                    mods.shift,
+                    mods.number_of_modifiers(),
+                ) else {
+                    return;
+                };
+                chooser.ai = index == 1;
+            }
             "left" if chooser.page == ChooserPage::Setup => {
                 chooser.setup_step = chooser.setup_step.saturating_sub(1)
             }
@@ -750,6 +763,21 @@ mod tests {
                 bounds.bottom() <= chooser.bottom(),
                 "{action} escaped bottom edge"
             );
+        }
+    }
+
+    #[gpui::test]
+    fn start_cards_can_be_selected_without_opening_a_project(cx: &mut gpui::TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.show_project_chooser(window, cx));
+        });
+        crate::harness::paint(&app, cx);
+        for (key, ai) in [("down", true), ("down", true), ("up", false), ("up", false)] {
+            cx.simulate_keystrokes(key);
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.project_chooser.as_ref().unwrap().ai, ai, "{key}")
+            });
         }
     }
 

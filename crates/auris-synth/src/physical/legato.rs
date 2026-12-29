@@ -41,6 +41,10 @@ pub(super) struct HeldKey {
 }
 
 impl Legato {
+    pub(super) fn held(&self, key: u8) -> bool {
+        self.keys.get(usize::from(key)).is_some_and(|k| k.count > 0)
+    }
+
     pub(super) fn clear(&mut self) {
         self.keys.fill(Key::default());
         self.order = 0;

@@ -181,6 +181,24 @@ pub(crate) fn capability_rows(
 
 use auris_session::{LeapSingerManifest, LeapSingerVariant};
 
+/// Both frontends supply themed labels and buttons for the same model fields.
+pub(crate) fn leap_fields(
+    field: impl Fn(Key) -> gpui::Div,
+    variants: gpui::Div,
+    hops: gpui::Div,
+    speakers: String,
+    note: impl gpui::IntoElement,
+) -> [gpui::Div; 3] {
+    use gpui::prelude::*;
+    [
+        field(Key::VoiceSetupModelFormat).child(variants),
+        field(Key::VoiceSetupHopSize).child(hops),
+        field(Key::VoiceSetupSpeakers)
+            .child(gpui::div().min_w_0().child(speakers))
+            .child(note),
+    ]
+}
+
 /// Keep the exported speaker order in both setup forms.
 pub(crate) fn leap_speakers(
     speakers: &[auris_session::LeapSingerSpeaker],

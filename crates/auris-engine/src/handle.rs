@@ -27,6 +27,8 @@ pub enum Retired {
     OutputPreview(OutputPreviewRequest),
     /// A solo-resolution array consumed by [`EngineCommand::SetSoloResolution`].
     SoloResolution(Box<[bool]>),
+    /// A structural instrument patch replaced by [`EngineCommand::UpdateInstrumentPatch`].
+    InstrumentPatch(auris_core::RuntimePatch),
     /// Test witness proving a disconnected return path still defers destruction.
     #[cfg(test)]
     DropProbe(RetirementDropProbe),

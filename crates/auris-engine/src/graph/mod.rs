@@ -1113,6 +1113,20 @@ impl RenderGraph {
         }
     }
 
+    /// Swaps a structural patch into a track's instrument, returning the replaced (or rejected)
+    /// patch so the caller can retire it off the audio thread.
+    #[must_use]
+    pub fn apply_instrument_patch(
+        &mut self,
+        track: usize,
+        patch: auris_core::RuntimePatch,
+    ) -> Option<auris_core::RuntimePatch> {
+        match self.tracks.get_mut(track) {
+            Some(track) => track.apply_runtime_patch(patch),
+            None => Some(patch),
+        }
+    }
+
     /// Queues an audition note on a track.
     pub fn note_on(&mut self, track: usize, pitch: u8, velocity: f32) {
         if let Some(track) = self.tracks.get_mut(track) {

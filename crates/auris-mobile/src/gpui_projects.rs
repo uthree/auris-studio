@@ -22,6 +22,8 @@ pub(super) struct ProjectBrowser {
     deleted: bool,
     pub(super) recent: Option<Vec<ProjectEntry>>,
     recent_from_library: bool,
+    recent_index: usize,
+    recent_scroll: crate::gpui::ScrollHandle,
     selected: Option<String>,
     confirm_delete: bool,
     confirm_input: Option<String>,
@@ -223,6 +225,8 @@ impl PianoRoll {
                 view.show_projects(cx);
             }
             view.project_browser.recent_from_library = from_library;
+            view.project_browser.recent_index = 0;
+            view.project_browser.recent_scroll = Default::default();
             view.project_browser.recent = Some(entries);
             Ok(())
         });
@@ -238,10 +242,54 @@ impl PianoRoll {
         }
     }
 
+    fn recent_key(
+        &mut self,
+        event: &crate::gpui::KeyDownEvent,
+        window: &mut crate::gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.roll_focus.is_focused(window) || self.document_transfer.is_some() {
+            return;
+        }
+        let browser = &mut self.project_browser;
+        let Some(entries) = browser.recent.as_ref() else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if let Some(next) = super::startup::navigation::next(
+            browser.recent_index,
+            entries.len(),
+            key,
+            mods.shift,
+            mods.number_of_modifiers(),
+        ) {
+            browser.recent_index = next;
+            browser.recent_scroll.scroll_to_item(next);
+        } else if !event.is_held && mods.number_of_modifiers() == 0 {
+            match key {
+                "escape" => self.leave_recent(cx),
+                "enter" => {
+                    let Some(entry) = entries.get(browser.recent_index) else {
+                        return;
+                    };
+                    let id = entry.id().to_owned();
+                    self.open_library_entry(&id, cx);
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn render_recent(&self, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
         let lang = ui_language();
         let list = div()
             .id("recent-list")
+            .track_scroll(&self.project_browser.recent_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -251,7 +299,7 @@ impl PianoRoll {
             .when(entries.is_empty(), |list| {
                 list.child(Key::ChooseRecentEmpty.get(lang))
             })
-            .children(entries.iter().map(|entry| {
+            .children(entries.iter().enumerate().map(|(index, entry)| {
                 let id = entry.id().to_owned();
                 let open = self
                     .editor
@@ -263,11 +311,21 @@ impl PianoRoll {
                     entry.name().to_owned()
                 };
                 button(format!("recent-{id}"), label)
+                    .border_2()
+                    .border_color(crate::gpui::rgba(
+                        if self.project_browser.recent_index == index {
+                            (palette().accent << 8) | 0xff
+                        } else {
+                            0
+                        },
+                    ))
                     .flex_none()
                     .min_h(px(44.))
                     .on_click(cx.listener(move |view, _, _, cx| view.open_library_entry(&id, cx)))
             }));
         div()
+            .track_focus(&self.roll_focus)
+            .on_key_down(cx.listener(Self::recent_key))
             .flex()
             .flex_col()
             .flex_1()
@@ -1232,6 +1290,7 @@ impl PianoRoll {
         self.versions = Default::default();
         self.envelope_drag = None;
         self.performance_added.clear();
+        self.chain = Default::default();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;

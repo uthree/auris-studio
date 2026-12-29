@@ -129,6 +129,9 @@ impl AgentPanel {
     }
 
     pub(super) fn finish_model_command(&mut self) {
+        if self.pending_model_restore && !self.busy && !self.chat_waiting() {
+            self.restore_conversation_model();
+        }
         let Some(picker) = &mut self.models else {
             return;
         };
@@ -275,6 +278,25 @@ impl PianoRoll {
             );
         }
         let selected = self.agent.preferences();
+        // Keep the saved choice until the user explicitly accepts another model.
+        let suggested =
+            if picker.error.is_none() && !picker.loading() && picker.query.trim().is_empty() {
+                model_search::fallback_model(&picker.models, &selected)
+            } else {
+                None
+            };
+        if suggested.is_some() {
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(palette().warning))
+                    .child(format!(
+                        "{} · {}",
+                        Key::AgentModelNotListed.get(lang),
+                        selected.model
+                    )),
+            );
+        }
         for &index in &picker.matches {
             let model = &picker.models[index];
             let name = model.name.clone();
@@ -283,16 +305,14 @@ impl PianoRoll {
             if model.label() != name {
                 label = format!("{label} · {name}");
             }
+            if suggested == Some(index) {
+                label = format!("{} · {label}", Key::AgentModelSuggested.get(lang));
+            }
             if let Some(tokens) = model.context_length {
                 label.push_str(&format!(" · {tokens}"));
             }
             list = list.child(
-                button(("agent-model-choice", index), label)
-                    .min_h(px(44.))
-                    .h_auto()
-                    .block()
-                    .py_2()
-                    .flex_shrink_0()
+                model_row(("agent-model-choice", index), label)
                     .when(active, |b| b.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.choose_listed_model(index, &name);
@@ -306,11 +326,10 @@ impl PianoRoll {
     pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
         let lang = ui_language();
         let settings = &self.agent.settings;
-        div()
+        let controls = div()
             .flex()
             .flex_col()
-            .min_h_0()
-            .flex_1()
+            .flex_shrink_0()
             .gap(px(6.))
             .child(
                 div()
@@ -358,7 +377,24 @@ impl PianoRoll {
                 Input::ModelSearch,
                 cx,
             ))
-            .children(self.agent.status_text())
+            .children(self.agent.status_text());
+
+        // Wrapped actions and connection messages must leave room for the catalog
+        // in landscape and split windows, including at large system font sizes.
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("model-controls")
+                    .max_h(crate::gpui::relative(0.55))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .child(controls),
+            )
             .child(self.model_results(picker, cx))
     }
 }

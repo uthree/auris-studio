@@ -101,6 +101,7 @@ impl PianoRoll {
         self.effect_in_editor = None;
         self.part = Default::default();
         self.performance_added.clear();
+        self.chain = Default::default();
         self.parameter_scroll = crate::gpui::ScrollHandle::new();
         self.pad_list = None;
         self.pad_choke = None;

@@ -59,7 +59,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
     private static native void finishMicrophonePermission(boolean granted);
-    private static native void loseOutputFocus(long requestId);
+    private static native void outputFocusChanged(long requestId, int change);
     private static native void receiveViewedProject(String uri);
     private static native void showPendingAgentApproval();
     private static native void showGenerationProgress();
@@ -478,10 +478,14 @@ public final class SketchActivity extends NativeActivity {
         }
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(musicAttributes())
-            .setWillPauseWhenDucked(true)
+            // Let Android attenuate media for notifications without stopping the transport.
+            // AAudio can require client-side attenuation instead.
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(change -> {
-                if (change < 0) {
-                    loseOutputFocus(requestId);
+                synchronized (SketchActivity.this) {
+                    if (outputFocus != null && outputFocusId == requestId && !outputFocusClosed) {
+                        outputFocusChanged(requestId, change);
+                    }
                 }
             }, new Handler(Looper.getMainLooper()))
             .build();
@@ -490,6 +494,7 @@ public final class SketchActivity extends NativeActivity {
         }
         outputFocus = request;
         outputFocusId = requestId;
+        outputFocusChanged(requestId, AudioManager.AUDIOFOCUS_GAIN);
         return true;
     }
 
@@ -500,6 +505,7 @@ public final class SketchActivity extends NativeActivity {
                 audio.abandonAudioFocusRequest(outputFocus);
             }
             outputFocus = null;
+            outputFocusChanged(requestId, 0);
             if (transportRunning) {
                 transportRunning = false;
                 runOnUiThread(this::updateScreenPolicy);
@@ -1591,6 +1597,39 @@ public final class SketchActivity extends NativeActivity {
                 briefResult = null;
                 finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
             });
+            if (!search) {
+                // Offer the same actions while accessibility focus stays in the editor.
+                // The APK packager links resources without generating a Java R class.
+                int submitId = getResources().getIdentifier("composer_submit", "id", getPackageName());
+                int draftId = getResources().getIdentifier("composer_keep_draft", "id", getPackageName());
+                input.setAccessibilityDelegate(new android.view.View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(android.view.View host,
+                            android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        if (composer != bar || !bar.isShowing()) return;
+                        String draft = labels.active.optString("keepDraft");
+                        if (draftId != 0 && !draft.isEmpty()) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(draftId, draft));
+                        }
+                        if (submitId != 0 && send.isEnabled() && send.length() > 0) {
+                            info.addAction(new android.view.accessibility.AccessibilityNodeInfo
+                                .AccessibilityAction(submitId, send.getText()));
+                        }
+                    }
+
+                    @Override public boolean performAccessibilityAction(android.view.View host,
+                            int action, Bundle args) {
+                        if (action != 0 && (action == submitId || action == draftId)) {
+                            if (composer != bar || !bar.isShowing()) return false;
+                            if (action == submitId) return send.isEnabled() && send.performClick();
+                            bar.dismiss();
+                            return true;
+                        }
+                        return super.performAccessibilityAction(host, action, args);
+                    }
+                });
+            }
             bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
             input.requestFocus();
             input.post(() -> {

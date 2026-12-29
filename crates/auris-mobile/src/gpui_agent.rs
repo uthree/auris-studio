@@ -881,6 +881,8 @@ pub(super) struct AgentPanel {
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
     settings: Connection,
+    workshop_model_thread: Option<String>,
+    pending_model_restore: bool,
     chat_session: Option<connection::ChatSession>,
     chat_account_open: bool,
     choosing_provider: bool,
@@ -1070,6 +1072,8 @@ impl AgentPanel {
             job: None,
             auditions: Default::default(),
             pending_problem: None,
+            workshop_model_thread: None,
+            pending_model_restore: false,
             chat_session: None,
             chat_account_open: false,
             choosing_provider: false,
@@ -1413,6 +1417,10 @@ impl AgentPanel {
             return Ok(());
         }
         if matches!(input, Input::RelayToken) {
+            self.settings.forget_provider_models(Provider::Relay);
+            if let Some(path) = self.path.as_ref() {
+                self.settings.persist(path)?;
+            }
             self.settings.write_credential(value)?;
             self.pause_queue_for_connection_change();
             self.status = Some(
@@ -1472,6 +1480,19 @@ impl AgentPanel {
 
     fn save_connection(&mut self, mut settings: Connection) -> Result<(), String> {
         settings.check_fast_mode_change(&self.settings);
+        let same_provider = settings.provider == self.settings.provider;
+        let endpoint_changed =
+            same_provider && settings.profile().server != self.settings.profile().server;
+        if endpoint_changed {
+            settings.forget_provider_models(settings.provider);
+        }
+        if same_provider
+            && !endpoint_changed
+            && settings.profile() != self.settings.profile()
+            && let Some(owner) = self.model_owner()
+        {
+            settings.conversation_model(owner, self.chat_session.as_ref(), false);
+        }
         if self.settings == settings {
             return Ok(());
         }
@@ -1495,6 +1516,7 @@ impl AgentPanel {
             self.context_window = None;
         }
         if self.settings.provider != settings.provider {
+            self.pending_model_restore = false;
             self.chat_session = None;
             self.chat_account_open = false;
         }
@@ -1510,6 +1532,65 @@ impl AgentPanel {
             self.pause_queue_for_connection_change();
         }
         Ok(())
+    }
+
+    fn model_owner(&self) -> Option<connection::ModelOwner> {
+        if let Some(thread) = &self.workshop_model_thread {
+            // While the first snapshot loads, never attribute a workshop edit to the project.
+            return (!thread.is_empty()).then(|| connection::ModelOwner::Workshop {
+                thread: thread.clone(),
+            });
+        }
+        Some(connection::ModelOwner::project(
+            self.history.store()?.root(),
+            &self.history.active.as_ref()?.info,
+        ))
+    }
+
+    pub(super) fn select_workshop_thread(&mut self, thread: Option<&str>) {
+        if self.workshop_model_thread.as_deref() != thread {
+            self.workshop_model_thread = thread.map(str::to_owned);
+            self.restore_conversation_model();
+        }
+    }
+
+    pub(super) fn forget_workshop_model(&mut self, thread: &str) {
+        if self.settings.forget_workshop_thread(thread)
+            && let Some(path) = &self.path
+            && let Err(error) = self.settings.persist(path)
+        {
+            self.status = Some(error);
+        }
+    }
+
+    fn restore_conversation_model(&mut self) {
+        self.pending_model_restore =
+            self.busy || (self.settings.provider == Provider::ChatGpt && self.chat_waiting());
+        if self.pending_model_restore {
+            return;
+        }
+        let Some(owner) = self.model_owner() else {
+            return;
+        };
+        let previous = self.settings.profile().clone();
+        if !self
+            .settings
+            .conversation_model(owner, self.chat_session.as_ref(), true)
+        {
+            return;
+        }
+        if self.settings.profile() != &previous {
+            self.pause_queue_for_connection_change();
+            if let Some(chat) = &self.chat_session {
+                self.context_window = chat.window_for(&self.settings.profile().model);
+                self.model_efforts = chat.efforts_for(&self.settings.profile().model);
+            }
+        }
+        if let Some(path) = self.path.as_ref()
+            && let Err(error) = self.settings.persist(path)
+        {
+            self.status = Some(error);
+        }
     }
 
     fn pause_queue_for_connection_change(&mut self) {
@@ -1613,7 +1694,6 @@ impl AgentPanel {
             self.start_model_command(arg);
         } else {
             self.change_effort(arg)?;
-            return Ok(Some(self.workshop_profile_label()));
         }
         Ok(None)
     }
@@ -1646,6 +1726,9 @@ impl AgentPanel {
 
     pub(crate) fn workshop_profile_label(&self) -> String {
         let profile = self.settings.profile();
+        if profile.model.is_empty() {
+            return Key::AgentChooseModel.get(ui_language()).into();
+        }
         format!(
             "{} · {} · {}",
             self.selected_model_label(),
@@ -2542,6 +2625,14 @@ impl AgentPanel {
         }
         self.history.poll_preview();
         if let Some(result) = self.history.poll() {
+            if let Ok(HistoryUpdate::Deleted { id, .. }) = &result
+                && let Some(store) = self.history.store()
+                && self.settings.forget_conversation(store.root(), id)
+                && let Some(path) = self.path.as_ref()
+                && let Err(error) = self.settings.persist(path)
+            {
+                self.status = Some(error);
+            }
             match result {
                 Ok(HistoryUpdate::Compact(memory)) => {
                     if let Err(error) = self.summarize(*memory) {
@@ -2553,7 +2644,8 @@ impl AgentPanel {
                         self.fail_turn(editor, error);
                     }
                 }
-                Ok(HistoryUpdate::Opened) => {
+                Ok(HistoryUpdate::Opened | HistoryUpdate::Deleted { opened: true, .. }) => {
+                    self.restore_conversation_model();
                     self.draft_selection = None;
                     self.tokens_in = 0;
                     self.tokens_out = 0;
@@ -2591,7 +2683,11 @@ impl AgentPanel {
                     self.queue_paused = false;
                 }
                 Ok(HistoryUpdate::ShowLatest) => self.follow_reply(),
-                Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
+                Ok(
+                    HistoryUpdate::KeepScroll
+                    | HistoryUpdate::Prioritized
+                    | HistoryUpdate::Deleted { opened: false, .. },
+                ) => {}
                 Err(error) => {
                     self.pending_music_attachment = None;
                     self.pending_problem = None;
@@ -4273,8 +4369,9 @@ impl PianoRoll {
                 self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
                 |frame| {
                     frame.child(inline_composer(
-                        matches!(self.agent.input, Some((Input::Prompt, _))),
-                        self.agent.composer_text(),
+                        layout,
+                        (!matches!(self.agent.input, Some((Input::Prompt, _))))
+                            .then(|| self.agent.composer_text()),
                         Key::WorkshopMessage,
                         self.agent.send_label().get(ui_language()),
                         cx,
@@ -4288,6 +4385,23 @@ impl PianoRoll {
                 },
             )
     }
+}
+
+// Give model identifiers and translated reasoning labels the available width.
+// A flex row sizes bare text to its intrinsic width and clips the trailing effort.
+pub(crate) fn model_row(
+    id: impl Into<crate::gpui::ElementId>,
+    label: String,
+) -> crate::gpui::Stateful<crate::gpui::Div> {
+    button(id, label)
+        .block()
+        .w_full()
+        .min_w_0()
+        .min_h(px(44.))
+        .h_auto()
+        .py_2()
+        .rounded(px(16.))
+        .flex_shrink_0()
 }
 
 fn search_field(
@@ -4335,20 +4449,20 @@ fn search_field(
 }
 
 pub(crate) fn inline_composer(
-    focused: bool,
-    text: &str,
+    layout: crate::gpui_roll::ConversationLayout,
+    preview: Option<&str>,
     placeholder: Key,
     action: &'static str,
     cx: &Context<PianoRoll>,
     focus: fn(&mut PianoRoll, &mut Context<PianoRoll>),
     send: fn(&mut PianoRoll, &mut Context<PianoRoll>),
 ) -> crate::gpui::Div {
-    if focused {
+    let Some(text) = preview else {
         let height = crate::gpui_text_input::composer_height();
         return div()
             .flex_shrink_0()
             .h(px(if height > 0 { height as f32 } else { 58. }));
-    }
+    };
     let colors = crate::gpui_android::palette();
     div()
         .bg(rgb(colors.background))
@@ -4362,7 +4476,7 @@ pub(crate) fn inline_composer(
                 .flex_1()
                 .min_w_0()
                 .min_h(px(58.))
-                .max_h(px(104.))
+                .max_h(layout.composer_limit)
                 .overflow_y_scroll()
                 .rounded(px(14.))
                 .p(px(10.))

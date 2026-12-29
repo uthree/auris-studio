@@ -97,6 +97,7 @@ pub mod performance;
 #[allow(dead_code)]
 mod performance_dials;
 pub mod performance_presets;
+pub(crate) mod performance_slots;
 pub(crate) mod physical_bodies;
 pub(crate) mod physical_model;
 pub(crate) mod physical_stage;
@@ -108,6 +109,7 @@ pub mod plugin_editor;
 pub mod plugin_window;
 pub(crate) mod preference_form;
 mod preset_picker;
+pub(crate) mod prism_ui;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop uses it for AI Workshop candidate audition.
 #[allow(dead_code)]
 pub(crate) mod preview_player;
@@ -129,6 +131,7 @@ mod score_preview;
 pub(crate) mod session_error;
 mod sfx_designer;
 mod sfx_designer_ui;
+mod start_navigation;
 mod technique_choices;
 mod track_edits;
 mod tuning_ui;
