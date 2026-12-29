@@ -71,6 +71,17 @@ pub fn track_palette_label(language: Language, index: usize) -> &'static str {
     key.get(language)
 }
 
+/// Settings list the system default first and each language in its own name.
+pub fn language_choices(
+    current: Language,
+) -> impl Iterator<Item = (Option<Language>, &'static str)> {
+    std::iter::once((None, Key::LanguageFollowSystem.get(current))).chain(
+        Language::ALL
+            .into_iter()
+            .map(|language| (Some(language), language.endonym())),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +204,22 @@ mod tests {
                     key.get(Language::Japanese).ends_with('…'),
                     "{key:?} loses its ellipsis in Japanese"
                 );
+            }
+        }
+    }
+    #[test]
+    fn system_is_localized_and_explicit_choices_round_trip() {
+        for current in Language::ALL {
+            let mut choices = language_choices(current);
+            assert_eq!(
+                choices.next(),
+                Some((None, Key::LanguageFollowSystem.get(current)))
+            );
+            for language in Language::ALL {
+                let (choice, label) = choices.next().unwrap();
+                assert_eq!(choice, Some(language));
+                assert_eq!(Language::from_locale(language.code()), choice);
+                assert_eq!(label, language.endonym());
             }
         }
     }

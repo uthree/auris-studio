@@ -741,15 +741,8 @@ impl SettingsWindow {
         let theme = self.theme.clone();
         let current = self.language_preference;
 
-        // "System" first, then each language in its own name — a picker written in a language
-        // you cannot read is no use to the person who needs it.
-        let mut choices: Vec<(Option<Language>, &'static str)> =
-            vec![(None, self.t(Key::LanguageFollowSystem))];
-        choices.extend(Language::ALL.map(|language| (Some(language), language.endonym())));
-
         let appearance_control = self.render_appearance(cx);
-        let language_choices = choices
-            .into_iter()
+        let language_choices = auris_i18n::language_choices(self.language)
             .map(|(value, label)| (value, label.to_owned(), String::new()))
             .collect();
         let language_control = self.dropdown(

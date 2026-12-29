@@ -168,6 +168,31 @@ impl PianoRoll {
                     })),
             );
         }
+        let selected = super::language_choice();
+        content =
+            content
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_sm()
+                        .text_color(rgb(palette().muted))
+                        .child(Key::LanguageHeading.get(lang)),
+                )
+                .child(div().flex().flex_wrap().gap(px(6.)).children(
+                    auris_i18n::language_choices(lang).enumerate().map(
+                        |(index, (choice, label))| {
+                            button(("settings-language", index), label)
+                                .min_h(px(44.))
+                                .when(choice == selected, |b| b.bg(rgb(palette().selected)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Err(error) = crate::gpui_android::set_language(choice) {
+                                        view.message = Some(error.into());
+                                    }
+                                    cx.notify();
+                                }))
+                        },
+                    ),
+                ));
         let link = |id: &'static str, key: Key| {
             div()
                 .id(id)

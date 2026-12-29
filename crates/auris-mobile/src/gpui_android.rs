@@ -452,6 +452,25 @@ pub(crate) fn theme_choice() -> i32 {
     THEME.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub(crate) fn set_language(
+    choice: Option<auris_i18n::Language>,
+) -> std::result::Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let tag = env
+            .new_string(choice.map_or("", |language| language.code()))
+            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            jni_str!("setAurisLanguage"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[::jni::objects::JValue::Object(&tag)],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
 pub(crate) fn set_theme(choice: i32) -> std::result::Result<(), String> {
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
@@ -507,13 +526,17 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfigura
     _class: ::jni::objects::JClass<'local>,
     size: f32,
     tag: JString<'local>,
+    follows_system: ::jni::sys::jboolean,
     dark: ::jni::sys::jboolean,
     theme: i32,
 ) {
     // Java publishes the Activity locale before NativeActivity starts GPUI and on resume.
     let language_changed = env
         .with_env(|env| -> ::jni::errors::Result<bool> {
-            Ok(crate::gpui_roll::update_language(&tag.try_to_string(env)?))
+            Ok(crate::gpui_roll::update_language(
+                &tag.try_to_string(env)?,
+                follows_system,
+            ))
         })
         .resolve::<::jni::errors::ThrowRuntimeExAndDefault>();
     let size_changed = size.is_finite()

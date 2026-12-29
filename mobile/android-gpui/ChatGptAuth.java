@@ -447,7 +447,7 @@ final class ChatGptAuth {
     }
 
     private static boolean isJapanese(SketchActivity activity) {
-        return "ja".equals(activity.getResources().getConfiguration().getLocales().get(0).getLanguage());
+        return "ja".equals(activity.aurisLocale().getLanguage());
     }
 
     private static String message(String failure, boolean ja) {
