@@ -38,6 +38,10 @@ impl Form {
             models,
             dictionaries,
         } = crate::leap_bank::Bank::scan(&folder, ui_language())?;
+        let choosing = setup
+            .as_ref()
+            .filter(|setup| setup.manifest.phonemes.as_os_str().is_empty())
+            .map(|_| Field::Dictionary);
         Ok(Self {
             track,
             staging: Arc::new(staging),
@@ -46,7 +50,7 @@ impl Form {
             entries,
             models,
             dictionaries,
-            choosing: None,
+            choosing,
             pending: None,
             status: None,
         })
@@ -121,7 +125,15 @@ impl Form {
             pane = pane.child(
                 button(
                     ("leap-field", field as usize),
-                    format!("{} · {}", label.get(lang), value.display()),
+                    format!(
+                        "{} · {}",
+                        label.get(lang),
+                        if value.as_os_str().is_empty() {
+                            Key::ValueNotSet.get(lang).to_string()
+                        } else {
+                            value.display().to_string()
+                        }
+                    ),
                 )
                 .h_auto()
                 .min_h(px(44.))
