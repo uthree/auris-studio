@@ -343,11 +343,13 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=46;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=47;
 
 /// Reads a project from `path`.
 ///
 /// The format version must match this build, or be one of the older versions it still reads:
+/// 47 and earlier without the expanded chord notation,
+/// 46 and earlier whose removed `Pedal` performance stages are stripped on load,
 /// 45 and earlier, which have no `Harmonize`, `Arpeggiate`, or `NoteRepeat` performance stages,
 /// 44 and earlier, whose generated clips name neither a figure nor the clips they make room for,
 /// 39 and earlier with two samplers rather than one (see [`merge_samplers`]),

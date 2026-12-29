@@ -508,13 +508,18 @@ impl AurisApp {
         // editing either turns the stretch being listened to.
         let bpm = self.project().tempo_map.bpm_at(playhead);
         let signature = self.project().signatures.signature_at(playhead);
-        let numeral = self.project().harmony.chords.numeral_at(playhead);
-        let chord_color = numeral.map_or(theme.text_faint, |numeral| {
-            theme.chord_color(numeral.degree)
-        });
-        let chord = numeral
-            .map(|numeral| numeral.name_in(self.project().harmony.keys.key_at(playhead)))
-            .unwrap_or_else(|| "—".to_string());
+        let (chord, chord_color) = if let Some((_, live_name)) = self.live_midi_chord() {
+            (live_name, theme.accent_text)
+        } else {
+            let numeral = self.project().harmony.chords.numeral_at(playhead);
+            let chord_color = numeral.map_or(theme.text_faint, |numeral| {
+                theme.chord_color(numeral.degree)
+            });
+            let chord = numeral
+                .map(|numeral| numeral.name_in(self.project().harmony.keys.key_at(playhead)))
+                .unwrap_or_else(|| "—".to_string());
+            (chord, chord_color)
+        };
         let grid_label = self.grid_label();
         let master = self.master_meter();
         let master_clipped = self.session.meters().master_clipped();

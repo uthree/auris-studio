@@ -67,11 +67,71 @@ pub enum Quality {
     Minor13,
     /// Suspended fourth with a minor seventh.
     Dominant7Sus4,
+    /// Dominant seventh with a flattened fifth.
+    Dominant7Flat5,
+    /// Dominant seventh with an augmented fifth (`aug7` / `7#5`).
+    Dominant7Sharp5,
+    /// Dominant seventh with a flattened ninth.
+    Dominant7Flat9,
+    /// Dominant seventh with a sharpened ninth.
+    Dominant7Sharp9,
+    /// Dominant seventh with a sharpened eleventh.
+    Dominant7Sharp11,
+    /// Dominant seventh with a flattened thirteenth.
+    Dominant7Flat13,
+    /// Altered dominant seventh (`7alt`: altered ninths and fifths/eleventh/thirteenth).
+    Dominant7Altered,
+    /// Major seventh with a sharpened eleventh (Lydian).
+    Major7Sharp11,
+    /// Major seventh with an augmented fifth (`augMaj7` / `maj7#5`).
+    Major7Sharp5,
+    /// Major seventh with a flattened fifth.
+    Major7Flat5,
+    /// Minor seventh with an augmented fifth.
+    Minor7Sharp5,
+    /// Half-diminished ninth (`m9b5`).
+    HalfDiminished9,
+    /// Half-diminished eleventh (`m11b5`).
+    HalfDiminished11,
+    /// Diminished triad with a major seventh (`dimMaj7`).
+    DiminishedMajor7,
+    /// Suspended fourth with a minor seventh and ninth (`9sus4`).
+    Dominant9Sus4,
+    /// Suspended fourth with a minor seventh, ninth and thirteenth (`13sus4`).
+    Dominant13Sus4,
+    /// Suspended fourth with a major seventh (`maj7sus4`).
+    Major7Sus4,
+    /// Suspended second with a minor seventh (`7sus2`).
+    Dominant7Sus2,
+    /// Suspended second with a major seventh (`maj7sus2`).
+    Major7Sus2,
+    /// Suspended fourth with an added ninth (`sus4add9`).
+    Sus4Add9,
+    /// Minor triad with an added sixth and ninth (`m6/9`).
+    Minor6Add9,
+    /// Minor-major seventh with a ninth (`mMaj9`).
+    MinorMajor9,
+    /// Minor-major seventh with a ninth and eleventh (`mMaj11`).
+    MinorMajor11,
+    /// Minor-major seventh with a ninth and thirteenth (`mMaj13`).
+    MinorMajor13,
+    /// Minor triad with an added eleventh and no seventh or ninth (`madd11`).
+    MinorAdd11,
+    /// Major triad with an added fourth (`add4`).
+    Add4,
+    /// Minor triad with an added fourth (`madd4`).
+    MinorAdd4,
+    /// Major triad with an added thirteenth and no seventh (`add13`).
+    Add13,
+    /// Minor triad with an added thirteenth and no seventh (`madd13`).
+    MinorAdd13,
+    /// Three-note quartal voicing stacked in perfect fourths (`quartal`).
+    Quartal,
 }
 
 impl Quality {
     /// Every quality, for tests and pickers.
-    pub const ALL: [Quality; 29] = [
+    pub const ALL: [Quality; 59] = [
         Quality::Major,
         Quality::Minor,
         Quality::Power5,
@@ -101,6 +161,36 @@ impl Quality {
         Quality::Major13,
         Quality::Minor13,
         Quality::Dominant7Sus4,
+        Quality::Dominant7Flat5,
+        Quality::Dominant7Sharp5,
+        Quality::Dominant7Flat9,
+        Quality::Dominant7Sharp9,
+        Quality::Dominant7Sharp11,
+        Quality::Dominant7Flat13,
+        Quality::Dominant7Altered,
+        Quality::Major7Sharp11,
+        Quality::Major7Sharp5,
+        Quality::Major7Flat5,
+        Quality::Minor7Sharp5,
+        Quality::HalfDiminished9,
+        Quality::HalfDiminished11,
+        Quality::DiminishedMajor7,
+        Quality::Dominant9Sus4,
+        Quality::Dominant13Sus4,
+        Quality::Major7Sus4,
+        Quality::Dominant7Sus2,
+        Quality::Major7Sus2,
+        Quality::Sus4Add9,
+        Quality::Minor6Add9,
+        Quality::MinorMajor9,
+        Quality::MinorMajor11,
+        Quality::MinorMajor13,
+        Quality::MinorAdd11,
+        Quality::Add4,
+        Quality::MinorAdd4,
+        Quality::Add13,
+        Quality::MinorAdd13,
+        Quality::Quartal,
     ];
 
     /// Semitones above the root, ascending.
@@ -135,6 +225,36 @@ impl Quality {
             Quality::Major13 => &[0, 4, 7, 11, 21],
             Quality::Minor13 => &[0, 3, 7, 10, 21],
             Quality::Dominant7Sus4 => &[0, 5, 7, 10],
+            Quality::Dominant7Flat5 => &[0, 4, 6, 10],
+            Quality::Dominant7Sharp5 => &[0, 4, 8, 10],
+            Quality::Dominant7Flat9 => &[0, 4, 7, 10, 13],
+            Quality::Dominant7Sharp9 => &[0, 4, 7, 10, 15],
+            Quality::Dominant7Sharp11 => &[0, 4, 7, 10, 18],
+            Quality::Dominant7Flat13 => &[0, 4, 7, 10, 20],
+            Quality::Dominant7Altered => &[0, 4, 10, 13, 15, 18, 20],
+            Quality::Major7Sharp11 => &[0, 4, 7, 11, 18],
+            Quality::Major7Sharp5 => &[0, 4, 8, 11],
+            Quality::Major7Flat5 => &[0, 4, 6, 11],
+            Quality::Minor7Sharp5 => &[0, 3, 8, 10],
+            Quality::HalfDiminished9 => &[0, 3, 6, 10, 14],
+            Quality::HalfDiminished11 => &[0, 3, 6, 10, 14, 17],
+            Quality::DiminishedMajor7 => &[0, 3, 6, 11],
+            Quality::Dominant9Sus4 => &[0, 5, 7, 10, 14],
+            Quality::Dominant13Sus4 => &[0, 5, 7, 10, 14, 21],
+            Quality::Major7Sus4 => &[0, 5, 7, 11],
+            Quality::Dominant7Sus2 => &[0, 2, 7, 10],
+            Quality::Major7Sus2 => &[0, 2, 7, 11],
+            Quality::Sus4Add9 => &[0, 5, 7, 14],
+            Quality::Minor6Add9 => &[0, 3, 7, 9, 14],
+            Quality::MinorMajor9 => &[0, 3, 7, 11, 14],
+            Quality::MinorMajor11 => &[0, 3, 7, 11, 14, 17],
+            Quality::MinorMajor13 => &[0, 3, 7, 11, 14, 21],
+            Quality::MinorAdd11 => &[0, 3, 7, 17],
+            Quality::Add4 => &[0, 4, 5, 7],
+            Quality::MinorAdd4 => &[0, 3, 5, 7],
+            Quality::Add13 => &[0, 4, 7, 21],
+            Quality::MinorAdd13 => &[0, 3, 7, 21],
+            Quality::Quartal => &[0, 5, 10],
         }
     }
 
@@ -170,6 +290,36 @@ impl Quality {
             Quality::Major13 => "maj13",
             Quality::Minor13 => "m13",
             Quality::Dominant7Sus4 => "7sus4",
+            Quality::Dominant7Flat5 => "7b5",
+            Quality::Dominant7Sharp5 => "7#5",
+            Quality::Dominant7Flat9 => "7b9",
+            Quality::Dominant7Sharp9 => "7#9",
+            Quality::Dominant7Sharp11 => "7#11",
+            Quality::Dominant7Flat13 => "7b13",
+            Quality::Dominant7Altered => "7alt",
+            Quality::Major7Sharp11 => "maj7#11",
+            Quality::Major7Sharp5 => "maj7#5",
+            Quality::Major7Flat5 => "maj7b5",
+            Quality::Minor7Sharp5 => "m7#5",
+            Quality::HalfDiminished9 => "m9b5",
+            Quality::HalfDiminished11 => "m11b5",
+            Quality::DiminishedMajor7 => "dimMaj7",
+            Quality::Dominant9Sus4 => "9sus4",
+            Quality::Dominant13Sus4 => "13sus4",
+            Quality::Major7Sus4 => "maj7sus4",
+            Quality::Dominant7Sus2 => "7sus2",
+            Quality::Major7Sus2 => "maj7sus2",
+            Quality::Sus4Add9 => "sus4add9",
+            Quality::Minor6Add9 => "m6/9",
+            Quality::MinorMajor9 => "mMaj9",
+            Quality::MinorMajor11 => "mMaj11",
+            Quality::MinorMajor13 => "mMaj13",
+            Quality::MinorAdd11 => "madd11",
+            Quality::Add4 => "add4",
+            Quality::MinorAdd4 => "madd4",
+            Quality::Add13 => "add13",
+            Quality::MinorAdd13 => "madd13",
+            Quality::Quartal => "quartal",
         }
     }
 
@@ -178,8 +328,8 @@ impl Quality {
     /// After a chord *letter*, `C7` can only be a dominant seventh. After a *numeral*, `V7` means
     /// "with a seventh, whichever one the key holds" — an extension, which the key resolves —
     /// and a quality that was forced to `Dominant7` has to be spelled out to survive being read
-    /// back. The same goes for `6`, `9` and `11`, and for a plain major, whose suffix is empty and
-    /// would vanish entirely.
+    /// back. The same goes for `6`, `9`, `11` and `13`, and for a plain major, whose suffix is
+    /// empty and would vanish entirely.
     ///
     /// Every spelling here is one [`Self::parse`] already accepts; nothing new is invented.
     pub fn numeral_suffix(self) -> &'static str {
@@ -187,15 +337,24 @@ impl Quality {
             Quality::Major => "M",
             Quality::Major6 => "maj6",
             Quality::Major6Add9 => "6add9",
+            Quality::Minor6Add9 => "m6add9",
             Quality::Dominant7 => "dom7",
             Quality::Dominant9 => "dom9",
             Quality::Dominant11 => "dom11",
+            Quality::Dominant13 => "dom13",
             other => other.suffix(),
         }
     }
 
     /// Reads a quality suffix, accepting the spellings chord charts actually use.
     pub fn parse(text: &str) -> Option<Self> {
+        let normalized;
+        let text = if text.contains('♭') || text.contains('♯') {
+            normalized = text.replace('♭', "b").replace('♯', "#");
+            normalized.as_str()
+        } else {
+            text
+        };
         Some(match text {
             "" | "M" | "maj" | "major" => Quality::Major,
             "m" | "min" | "-" | "minor" => Quality::Minor,
@@ -207,27 +366,107 @@ impl Quality {
             "maj7" | "M7" | "Maj7" | "Δ" | "Δ7" | "ma7" => Quality::Major7,
             "7" | "dom7" => Quality::Dominant7,
             "m7" | "min7" | "-7" => Quality::Minor7,
-            "m7b5" | "min7b5" | "ø" | "ø7" | "halfdim" => Quality::HalfDiminished7,
+            "m7b5" | "min7b5" | "-7b5" | "ø" | "ø7" | "halfdim" => Quality::HalfDiminished7,
             "dim7" | "o7" | "°7" => Quality::Diminished7,
-            "mMaj7" | "mM7" | "minmaj7" => Quality::MinorMajor7,
+            "mMaj7" | "mM7" | "minmaj7" | "-Maj7" | "m(maj7)" | "m(M7)" => Quality::MinorMajor7,
             "6" | "maj6" | "M6" => Quality::Major6,
-            "m6" | "min6" => Quality::Minor6,
+            "m6" | "min6" | "-6" => Quality::Minor6,
             "6/9" | "6add9" | "69" => Quality::Major6Add9,
+            "m6/9" | "m6add9" | "m69" | "min6/9" | "-6/9" => Quality::Minor6Add9,
             "add9" | "add2" => Quality::Add9,
-            "madd9" | "minadd9" => Quality::MinorAdd9,
+            "madd9" | "minadd9" | "madd2" => Quality::MinorAdd9,
             "add11" => Quality::Add11,
+            "madd11" | "minadd11" => Quality::MinorAdd11,
+            "add4" => Quality::Add4,
+            "madd4" | "minadd4" => Quality::MinorAdd4,
+            "add13" => Quality::Add13,
+            "madd13" | "minadd13" => Quality::MinorAdd13,
             "9" | "dom9" => Quality::Dominant9,
-            "maj9" | "M9" | "Δ9" => Quality::Major9,
+            "maj9" | "M9" | "Maj9" | "Δ9" => Quality::Major9,
             "m9" | "min9" | "-9" => Quality::Minor9,
             "11" | "dom11" => Quality::Dominant11,
-            "maj11" | "M11" | "Δ11" => Quality::Major11,
+            "maj11" | "M11" | "Maj11" | "Δ11" => Quality::Major11,
             "m11" | "min11" | "-11" => Quality::Minor11,
             "13" | "dom13" => Quality::Dominant13,
-            "maj13" | "M13" | "\u{394}13" => Quality::Major13,
+            "maj13" | "M13" | "Maj13" | "\u{394}13" => Quality::Major13,
             "m13" | "min13" | "-13" => Quality::Minor13,
             "7sus4" | "7sus" => Quality::Dominant7Sus4,
+            "9sus4" | "9sus" => Quality::Dominant9Sus4,
+            "13sus4" | "13sus" => Quality::Dominant13Sus4,
+            "maj7sus4" | "M7sus4" | "Maj7sus4" | "Δ7sus4" => Quality::Major7Sus4,
+            "7sus2" => Quality::Dominant7Sus2,
+            "maj7sus2" | "M7sus2" | "Maj7sus2" | "Δ7sus2" => Quality::Major7Sus2,
+            "sus4add9" => Quality::Sus4Add9,
+            "7b5" => Quality::Dominant7Flat5,
+            "7#5" | "aug7" | "+7" | "7+" => Quality::Dominant7Sharp5,
+            "7b9" => Quality::Dominant7Flat9,
+            "7#9" => Quality::Dominant7Sharp9,
+            "7#11" => Quality::Dominant7Sharp11,
+            "7b13" => Quality::Dominant7Flat13,
+            "7alt" | "alt" => Quality::Dominant7Altered,
+            "maj7#11" | "M7#11" | "Maj7#11" | "Δ7#11" => Quality::Major7Sharp11,
+            "maj7#5" | "M7#5" | "Maj7#5" | "Δ7#5" | "augMaj7" | "augM7" | "+maj7" | "+M7" => {
+                Quality::Major7Sharp5
+            }
+            "maj7b5" | "M7b5" | "Maj7b5" | "Δ7b5" => Quality::Major7Flat5,
+            "m7#5" | "min7#5" | "-7#5" => Quality::Minor7Sharp5,
+            "m9b5" | "min9b5" | "-9b5" | "ø9" => Quality::HalfDiminished9,
+            "m11b5" | "min11b5" | "-11b5" | "ø11" => Quality::HalfDiminished11,
+            "dimMaj7" | "dimM7" | "dim(maj7)" | "oMaj7" | "°Maj7" => Quality::DiminishedMajor7,
+            "mMaj9" | "mM9" | "minmaj9" | "-Maj9" => Quality::MinorMajor9,
+            "mMaj11" | "mM11" | "minmaj11" | "-Maj11" => Quality::MinorMajor11,
+            "mMaj13" | "mM13" | "minmaj13" | "-Maj13" => Quality::MinorMajor13,
+            "quartal" | "4" => Quality::Quartal,
             _ => return None,
         })
+    }
+
+    /// Parses a quality suffix together with any trailing parenthesized or chained modifiers
+    /// such as `7(b9,#11)`, `m7(no5)`, `9#11`, or `add9(#11)`.
+    pub fn parse_with_modifiers(text: &str) -> Option<(Self, ChordModifiers)> {
+        let normalized;
+        let text = if text.contains('♭') || text.contains('♯') {
+            normalized = text.replace('♭', "b").replace('♯', "#");
+            normalized.as_str()
+        } else {
+            text
+        };
+
+        // Try direct quality match first so canonical qualities like `7b9` stay `Dominant7Flat9`
+        // rather than splitting into `Dominant7` + `(b9)`.
+        if let Some(quality) = Self::parse(text) {
+            return Some((quality, ChordModifiers::EMPTY));
+        }
+
+        // Peel trailing parenthesized modifier groups: e.g. `7(b9,#11)` or `maj7(9)(#11)`.
+        let mut head = text.trim();
+        let mut modifiers = ChordModifiers::EMPTY;
+        while let Some(stripped) = head.strip_suffix(')') {
+            let open = stripped.rfind('(')?;
+            let inside = &stripped[open + 1..];
+            let parsed = ChordModifiers::parse_group(inside)?;
+            modifiers = modifiers.union(parsed);
+            head = stripped[..open].trim_end();
+            if let Some(quality) = Self::parse(head) {
+                return Some((quality, modifiers));
+            }
+        }
+
+        // Peel unparenthesized trailing modifiers such as `9#11`, `13b9`, `7b9#11`, `m7no5`.
+        // Keep peeling as long as a simpler base quality still parses so `7b9#11` normalises to
+        // `7(b9,#11)` instead of `7b9(#11)`.
+        let mut extra = ChordModifiers::EMPTY;
+        let mut cursor = head;
+        let mut matched: Option<(Self, ChordModifiers)> = None;
+        while let Some((rest, token)) = ChordModifiers::strip_trailing_token(cursor) {
+            extra = extra.union(token);
+            cursor = rest;
+            if let Some(quality) = Self::parse(cursor) {
+                matched = Some((quality, modifiers.union(extra)));
+            }
+        }
+
+        matched
     }
 
     /// `true` when the chord has a minor third.
@@ -252,6 +491,7 @@ impl Quality {
             Quality::Major => Quality::Major7,
             Quality::Minor => Quality::Minor7,
             Quality::Diminished => Quality::HalfDiminished7,
+            Quality::Sus2 => Quality::Dominant7Sus2,
             Quality::Sus4 => Quality::Dominant7Sus4,
             Quality::Major6 => Quality::Major7,
             Quality::Minor6 => Quality::Minor7,
@@ -266,7 +506,11 @@ impl Quality {
             Quality::Major7 => Quality::Major9,
             Quality::Dominant7 => Quality::Dominant9,
             Quality::Minor7 => Quality::Minor9,
+            Quality::MinorMajor7 => Quality::MinorMajor9,
+            Quality::HalfDiminished7 => Quality::HalfDiminished9,
+            Quality::Dominant7Sus4 => Quality::Dominant9Sus4,
             Quality::Major6 => Quality::Major6Add9,
+            Quality::Minor6 => Quality::Minor6Add9,
             other => other,
         }
     }
@@ -277,20 +521,365 @@ impl Quality {
             Quality::Major9 => Quality::Major11,
             Quality::Dominant9 => Quality::Dominant11,
             Quality::Minor9 => Quality::Minor11,
+            Quality::MinorMajor9 => Quality::MinorMajor11,
+            Quality::HalfDiminished9 => Quality::HalfDiminished11,
+            other => other,
+        }
+    }
+
+    /// The same seventh, ninth or eleventh chord with a thirteenth added, or itself when that
+    /// means nothing.
+    pub fn with_thirteenth(self) -> Self {
+        match self {
+            Quality::Major7 | Quality::Major9 | Quality::Major11 => Quality::Major13,
+            Quality::Dominant7 | Quality::Dominant9 | Quality::Dominant11 => Quality::Dominant13,
+            Quality::Minor7 | Quality::Minor9 | Quality::Minor11 => Quality::Minor13,
+            Quality::MinorMajor7 | Quality::MinorMajor9 | Quality::MinorMajor11 => {
+                Quality::MinorMajor13
+            }
+            Quality::Dominant7Sus4 | Quality::Dominant9Sus4 => Quality::Dominant13Sus4,
             other => other,
         }
     }
 }
 
-/// A chord: a root, a quality, and possibly a bass note that is not the root.
+/// Bitmask of arbitrary chord alterations, added tensions, and tone omissions.
+///
+/// Kept `Copy` so [`Chord`] and [`Numeral`](super::numeral::Numeral) remain lightweight value
+/// types while supporting combinations beyond the fixed [`Quality`] table: `7(b9,#11)`,
+/// `m7(no5)`, `add9(#11)`, `C(omit3)`, and so on.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ChordModifiers(u16);
+
+impl ChordModifiers {
+    /// No alterations, added tensions, or omissions.
+    pub const EMPTY: Self = Self(0);
+    /// Flattened fifth (`b5`): replaces a perfect fifth with 6 semitones.
+    pub const FLAT_5: Self = Self(1 << 0);
+    /// Augmented fifth (`#5`): replaces a perfect fifth with 8 semitones.
+    pub const SHARP_5: Self = Self(1 << 1);
+    /// Flattened ninth (`b9`): adds 13 semitones.
+    pub const FLAT_9: Self = Self(1 << 2);
+    /// Natural ninth (`9` / `add9`): adds 14 semitones.
+    pub const NAT_9: Self = Self(1 << 3);
+    /// Augmented ninth (`#9`): adds 15 semitones.
+    pub const SHARP_9: Self = Self(1 << 4);
+    /// Added fourth (`add4`): adds 5 semitones.
+    pub const ADD_4: Self = Self(1 << 5);
+    /// Natural eleventh (`11` / `add11`): adds 17 semitones.
+    pub const NAT_11: Self = Self(1 << 6);
+    /// Augmented eleventh (`#11`): adds 18 semitones.
+    pub const SHARP_11: Self = Self(1 << 7);
+    /// Flattened thirteenth (`b13`): adds 20 semitones.
+    pub const FLAT_13: Self = Self(1 << 8);
+    /// Natural thirteenth (`13` / `add13`): adds 21 semitones.
+    pub const NAT_13: Self = Self(1 << 9);
+    /// Altered dominant tensions (`alt`): removes the perfect fifth and adds `b9`, `#9`, `#11`, `b13`.
+    pub const ALT: Self = Self(1 << 10);
+    /// Omit the root (`no1` / `omit1`).
+    pub const OMIT_1: Self = Self(1 << 11);
+    /// Omit the third (`no3` / `omit3`).
+    pub const OMIT_3: Self = Self(1 << 12);
+    /// Omit the fifth (`no5` / `omit5`).
+    pub const OMIT_5: Self = Self(1 << 13);
+
+    /// `true` when no modifiers are set.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// `true` when every bit in `flag` is set.
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    /// Combines two modifier sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Parses a comma-separated group inside parentheses, such as `b9,#11` or `no5`.
+    pub fn parse_group(group: &str) -> Option<Self> {
+        let group = group.trim();
+        if group.is_empty() {
+            return None;
+        }
+        let mut combined = Self::EMPTY;
+        for part in group.split(',') {
+            let token = part.trim();
+            if token.is_empty() {
+                return None;
+            }
+            if let Some(single) = Self::parse_token(token) {
+                combined = combined.union(single);
+            } else {
+                // Allow concatenated tokens inside parentheses such as `(b9#11)`.
+                let mut rest = token;
+                let mut found = false;
+                while !rest.is_empty() {
+                    let (next, parsed) = Self::strip_trailing_token(rest)?;
+                    combined = combined.union(parsed);
+                    rest = next;
+                    found = true;
+                }
+                if !found {
+                    return None;
+                }
+            }
+        }
+        (!combined.is_empty()).then_some(combined)
+    }
+
+    /// Parses a single modifier token.
+    fn parse_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "b5" | "-5" => Self::FLAT_5,
+            "#5" | "+5" => Self::SHARP_5,
+            "b9" | "-9" => Self::FLAT_9,
+            "9" | "add9" | "add2" => Self::NAT_9,
+            "#9" | "+9" => Self::SHARP_9,
+            "add4" => Self::ADD_4,
+            "11" | "add11" => Self::NAT_11,
+            "#11" | "+11" => Self::SHARP_11,
+            "b13" | "-13" => Self::FLAT_13,
+            "13" | "add13" => Self::NAT_13,
+            "alt" => Self::ALT,
+            "no1" | "omit1" | "rootless" => Self::OMIT_1,
+            "no3" | "omit3" => Self::OMIT_3,
+            "no5" | "omit5" => Self::OMIT_5,
+            _ => return None,
+        })
+    }
+
+    /// Strips one recognized unparenthesized modifier from the end of `text`.
+    fn strip_trailing_token(text: &str) -> Option<(&str, Self)> {
+        // Ordered longest-first so `#11` matches before `11` and `b13` before `13`.
+        const TOKENS: [(&str, ChordModifiers); 19] = [
+            ("omit1", ChordModifiers::OMIT_1),
+            ("omit3", ChordModifiers::OMIT_3),
+            ("omit5", ChordModifiers::OMIT_5),
+            ("add11", ChordModifiers::NAT_11),
+            ("add13", ChordModifiers::NAT_13),
+            ("add9", ChordModifiers::NAT_9),
+            ("add4", ChordModifiers::ADD_4),
+            ("no1", ChordModifiers::OMIT_1),
+            ("no3", ChordModifiers::OMIT_3),
+            ("no5", ChordModifiers::OMIT_5),
+            ("#11", ChordModifiers::SHARP_11),
+            ("b13", ChordModifiers::FLAT_13),
+            ("alt", ChordModifiers::ALT),
+            ("b9", ChordModifiers::FLAT_9),
+            ("#9", ChordModifiers::SHARP_9),
+            ("b5", ChordModifiers::FLAT_5),
+            ("#5", ChordModifiers::SHARP_5),
+            ("-5", ChordModifiers::FLAT_5),
+            ("+5", ChordModifiers::SHARP_5),
+        ];
+        for (suffix, flag) in TOKENS {
+            if let Some(rest) = text.strip_suffix(suffix) {
+                return Some((rest, flag));
+            }
+        }
+        None
+    }
+
+    /// Applies these alterations, tensions, and omissions to `base` intervals, returning sorted,
+    /// deduplicated semitone offsets above the root.
+    pub fn apply(self, base: &[i32]) -> Vec<i32> {
+        let mut intervals = base.to_vec();
+        if self.is_empty() {
+            return intervals;
+        }
+
+        if self.contains(Self::FLAT_5) {
+            intervals.retain(|&i| i != 7);
+            intervals.push(6);
+        }
+        if self.contains(Self::SHARP_5) {
+            intervals.retain(|&i| i != 7);
+            intervals.push(8);
+        }
+        if self.contains(Self::ALT) {
+            intervals.retain(|&i| i != 7);
+            intervals.extend_from_slice(&[13, 15, 18, 20]);
+        }
+        if self.contains(Self::ADD_4) {
+            intervals.push(5);
+        }
+        if self.contains(Self::FLAT_9) {
+            intervals.push(13);
+        }
+        if self.contains(Self::NAT_9) {
+            intervals.push(14);
+        }
+        if self.contains(Self::SHARP_9) {
+            intervals.push(15);
+        }
+        if self.contains(Self::NAT_11) {
+            intervals.push(17);
+        }
+        if self.contains(Self::SHARP_11) {
+            intervals.push(18);
+        }
+        if self.contains(Self::FLAT_13) {
+            intervals.push(20);
+        }
+        if self.contains(Self::NAT_13) {
+            intervals.push(21);
+        }
+        if self.contains(Self::OMIT_3) {
+            intervals.retain(|&i| i != 3 && i != 4);
+        }
+        if self.contains(Self::OMIT_5) {
+            intervals.retain(|&i| i != 7);
+        }
+        if self.contains(Self::OMIT_1) && intervals.iter().any(|&i| i != 0) {
+            intervals.retain(|&i| i != 0);
+        }
+
+        intervals.sort_unstable();
+        intervals.dedup();
+        intervals
+    }
+
+    /// Writes the canonical parenthesized modifier list, or nothing when empty.
+    pub fn write_to<W: fmt::Write>(self, out: &mut W) -> fmt::Result {
+        if self.is_empty() {
+            return Ok(());
+        }
+        const LABELS: [(ChordModifiers, &str); 14] = [
+            (ChordModifiers::FLAT_5, "b5"),
+            (ChordModifiers::SHARP_5, "#5"),
+            (ChordModifiers::ADD_4, "add4"),
+            (ChordModifiers::FLAT_9, "b9"),
+            (ChordModifiers::NAT_9, "9"),
+            (ChordModifiers::SHARP_9, "#9"),
+            (ChordModifiers::NAT_11, "11"),
+            (ChordModifiers::SHARP_11, "#11"),
+            (ChordModifiers::FLAT_13, "b13"),
+            (ChordModifiers::NAT_13, "13"),
+            (ChordModifiers::ALT, "alt"),
+            (ChordModifiers::OMIT_1, "no1"),
+            (ChordModifiers::OMIT_3, "no3"),
+            (ChordModifiers::OMIT_5, "no5"),
+        ];
+        out.write_str("(")?;
+        let mut first = true;
+        for (flag, label) in LABELS {
+            if self.contains(flag) {
+                if !first {
+                    out.write_str(",")?;
+                }
+                out.write_str(label)?;
+                first = false;
+            }
+        }
+        out.write_str(")")
+    }
+}
+
+impl fmt::Display for ChordModifiers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_to(f)
+    }
+}
+
+/// The upper chord of a polychord (upper structure), such as the `D` in `D//C`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UpperChord {
+    /// The root of the upper chord.
+    pub root: PitchClass,
+    /// Its quality above `root`.
+    pub quality: Quality,
+    /// Any alterations, added tensions, or omissions on the upper chord.
+    pub modifiers: ChordModifiers,
+}
+
+impl UpperChord {
+    /// An upper structure with no extra modifiers.
+    pub fn new(root: PitchClass, quality: Quality) -> Self {
+        Self {
+            root,
+            quality,
+            modifiers: ChordModifiers::EMPTY,
+        }
+    }
+
+    /// Semitone offsets above `self.root`, ascending.
+    pub fn intervals(self) -> Vec<i32> {
+        self.modifiers.apply(self.quality.intervals())
+    }
+
+    /// Moves the upper chord by `semitones`.
+    pub fn transposed(self, semitones: i32) -> Self {
+        Self {
+            root: self.root.transposed(semitones),
+            ..self
+        }
+    }
+
+    /// Writes the upper chord using `spelling`.
+    fn write_name<W: fmt::Write>(&self, out: &mut W, spelling: Spelling) -> fmt::Result {
+        write!(
+            out,
+            "{}{}{}",
+            self.root.name(spelling),
+            self.quality.suffix(),
+            self.modifiers
+        )
+    }
+
+    /// Parses an upper chord symbol (no slash bass).
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let (root, quality, modifiers) = parse_chord_body(text)?;
+        Some(Self {
+            root,
+            quality,
+            modifiers,
+        })
+    }
+}
+
+/// Parses `<root><quality>[<modifiers>]` without slash bass or polychord separators.
+fn parse_chord_body(body: &str) -> Option<(PitchClass, Quality, ChordModifiers)> {
+    if body.is_empty() {
+        return None;
+    }
+    let mut split = body
+        .chars()
+        .next()
+        .map(char::len_utf8)
+        .unwrap_or(body.len());
+    for (index, character) in body.char_indices().skip(1) {
+        if matches!(character, '#' | 'b' | '♯' | '♭') {
+            split = index + character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let (root_text, quality_text) = body.split_at(split.min(body.len()));
+    let root = PitchClass::parse(root_text)?;
+    let (quality, modifiers) = Quality::parse_with_modifiers(quality_text)?;
+    Some((root, quality, modifiers))
+}
+
+/// A chord: a root, a quality, optional modifiers, a bass note, and an optional upper structure.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Chord {
     /// The note the chord is built on.
     pub root: PitchClass,
     /// Its shape above that root.
     pub quality: Quality,
+    /// Arbitrary alterations, added tensions, and omissions applied on top of `quality`.
+    pub modifiers: ChordModifiers,
     /// The note in the bass, when it is not the root — the `/E` of `C/E`.
     pub bass: Option<PitchClass>,
+    /// An upper structure stacked above this chord — the `D` of `D//C`.
+    pub upper: Option<UpperChord>,
 }
 
 impl Chord {
@@ -299,8 +888,15 @@ impl Chord {
         Self {
             root,
             quality,
+            modifiers: ChordModifiers::EMPTY,
             bass: None,
+            upper: None,
         }
+    }
+
+    /// This chord with `modifiers` applied.
+    pub fn with_modifiers(self, modifiers: ChordModifiers) -> Self {
+        Self { modifiers, ..self }
     }
 
     /// This chord over `bass`.
@@ -311,18 +907,47 @@ impl Chord {
         }
     }
 
+    /// This chord with `upper` stacked above it as a polychord (`upper//self`).
+    pub fn with_upper(self, upper: UpperChord) -> Self {
+        Self {
+            upper: Some(upper),
+            ..self
+        }
+    }
+
     /// The note that actually sounds lowest: the slash bass when there is one.
     pub fn bass_class(self) -> PitchClass {
         self.bass.unwrap_or(self.root)
     }
 
-    /// The chord's pitch classes, root first.
+    /// Semitones above `self.root`, ascending, including modifiers and any upper structure.
+    pub fn intervals(self) -> Vec<i32> {
+        let mut intervals = self.modifiers.apply(self.quality.intervals());
+        if let Some(upper) = self.upper {
+            let mut offset = self.root.distance_up_to(upper.root);
+            let floor = intervals.last().copied().unwrap_or(0);
+            while offset <= floor {
+                offset += OCTAVE;
+            }
+            for tone in upper.intervals() {
+                intervals.push(offset + tone);
+            }
+            intervals.sort_unstable();
+            intervals.dedup();
+        }
+        intervals
+    }
+
+    /// The chord's pitch classes, root first (deduplicated).
     pub fn classes(self) -> Vec<PitchClass> {
-        self.quality
-            .intervals()
-            .iter()
-            .map(|interval| self.root.transposed(*interval))
-            .collect()
+        let mut out = Vec::new();
+        for interval in self.intervals() {
+            let class = self.root.transposed(interval);
+            if !out.contains(&class) {
+                out.push(class);
+            }
+        }
+        out
     }
 
     /// The chord voiced upward from `low`, one note per interval.
@@ -335,9 +960,8 @@ impl Chord {
         if root < low {
             root += OCTAVE;
         }
-        self.quality
-            .intervals()
-            .iter()
+        self.intervals()
+            .into_iter()
             .map(|interval| root + interval)
             .collect()
     }
@@ -367,7 +991,9 @@ impl Chord {
         Self {
             root: self.root.transposed(semitones),
             quality: self.quality,
+            modifiers: self.modifiers,
             bass: self.bass.map(|bass| bass.transposed(semitones)),
+            upper: self.upper.map(|upper| upper.transposed(semitones)),
         }
     }
 
@@ -403,46 +1029,251 @@ impl Chord {
 
     /// Writes the chord using `spelling` for anything that needs an accidental.
     fn write_name<W: fmt::Write>(&self, out: &mut W, spelling: Spelling) -> fmt::Result {
-        write!(out, "{}{}", self.root.name(spelling), self.quality.suffix())?;
+        if let Some(upper) = self.upper {
+            upper.write_name(out, spelling)?;
+            out.write_str("//")?;
+        }
+        write!(
+            out,
+            "{}{}{}",
+            self.root.name(spelling),
+            self.quality.suffix(),
+            self.modifiers
+        )?;
         if let Some(bass) = self.bass {
             write!(out, "/{}", bass.name(spelling))?;
         }
         Ok(())
     }
 
-    /// Reads a chord symbol such as `C`, `Am7`, `F#m7b5`, `G11` or `G7/B`.
+    /// Reads a chord symbol such as `C`, `Am7`, `F#m7b5`, `G7(b9,#11)`, `C(no3)`, `G7/B`, or a
+    /// polychord such as `D//C` (also accepting `D|C`).
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        let (body, bass) = match text.rsplit_once('/') {
-            Some((body, bass)) => match PitchClass::parse(bass.trim()) {
-                Some(bass) => (body, Some(bass)),
-                None => (text, None),
-            },
-            None => (text, None),
+        if text.is_empty() {
+            return None;
+        }
+        let (upper, lower_text) = if let Some((upper_text, lower_text)) = text.split_once("//") {
+            (Some(UpperChord::parse(upper_text)?), lower_text.trim())
+        } else if let Some((upper_text, lower_text)) = text.split_once('|') {
+            (Some(UpperChord::parse(upper_text)?), lower_text.trim())
+        } else {
+            (None, text)
         };
-        if body.is_empty() {
+        if lower_text.is_empty() {
             return None;
         }
 
-        // The root is the letter and every accidental after it; whatever is left is the quality.
-        let mut split = body
-            .chars()
-            .next()
-            .map(char::len_utf8)
-            .unwrap_or(body.len());
-        for (index, character) in body.char_indices().skip(1) {
-            if matches!(character, '#' | 'b' | '♯' | '♭') {
-                split = index + character.len_utf8();
-            } else {
-                break;
+        let (body, bass) = match lower_text.rsplit_once('/') {
+            Some((body, bass)) => match PitchClass::parse(bass.trim()) {
+                Some(bass) => (body, Some(bass)),
+                None => (lower_text, None),
+            },
+            None => (lower_text, None),
+        };
+        let (root, quality, modifiers) = parse_chord_body(body)?;
+        Some(Self {
+            root,
+            quality,
+            modifiers,
+            bass,
+            upper,
+        })
+    }
+
+    /// Identifies the most natural chord voiced by a set of simultaneously held MIDI pitches.
+    ///
+    /// Returns `None` when fewer than two distinct pitch classes are sounding. Root-position
+    /// matches are preferred over inversions/slash chords, and simpler qualities over exotic
+    /// ones. When no fixed [`Quality`] matches all sounding pitch classes exactly, falls back to
+    /// common root-position or inverted voicings with omitted fifths (`no5`) and/or altered or
+    /// extended tensions (`ChordModifiers`).
+    pub fn identify(pitches: &[u8]) -> Option<Self> {
+        let bass_midi = *pitches.iter().min()?;
+        let bass = PitchClass::new(i32::from(bass_midi));
+
+        let mut held_mask = 0u16;
+        let mut pcs = Vec::with_capacity(12);
+        for &midi in pitches {
+            let pc = PitchClass::new(i32::from(midi));
+            let bit = 1u16 << pc.semitones();
+            if (held_mask & bit) == 0 {
+                held_mask |= bit;
+                pcs.push(pc);
             }
         }
-        let (root_text, quality_text) = body.split_at(split.min(body.len()));
-        Some(Self {
-            root: PitchClass::parse(root_text)?,
-            quality: Quality::parse(quality_text)?,
-            bass,
-        })
+        if pcs.len() < 2 {
+            return None;
+        }
+
+        // 1. Exact pitch-class match against any known Quality.
+        let mut best: Option<(u32, Self)> = None;
+        for &root in &pcs {
+            let rel_mask = rotate_mask_down(held_mask, root.semitones());
+            for quality in Quality::ALL {
+                if quality_pc_mask(quality) != rel_mask {
+                    continue;
+                }
+                let inversion_penalty = if root == bass { 0 } else { 40 };
+                let score = inversion_penalty + quality_identify_rank(quality);
+                let candidate = if root == bass {
+                    Self::new(root, quality)
+                } else {
+                    Self::new(root, quality).over(bass)
+                };
+                if best.is_none_or(|(best_score, _)| score < best_score) {
+                    best = Some((score, candidate));
+                }
+            }
+        }
+        if let Some((_, chord)) = best {
+            return Some(chord);
+        }
+
+        // 2. Fallback: exact match using a base quality + ChordModifiers (e.g. rootless/no5
+        // voicings like C-E-Bb -> C7(no5), or combined alterations like C7(b9,#11)).
+        const BASE_QUALITIES: [(Quality, u32); 7] = [
+            (Quality::Dominant7, 0),
+            (Quality::Major7, 1),
+            (Quality::Minor7, 2),
+            (Quality::Major, 3),
+            (Quality::Minor, 4),
+            (Quality::MinorMajor7, 5),
+            (Quality::Dominant7Sus4, 6),
+        ];
+        const EXTRA_TENSIONS: [(i32, ChordModifiers); 8] = [
+            (1, ChordModifiers::FLAT_9),
+            (2, ChordModifiers::NAT_9),
+            (3, ChordModifiers::SHARP_9),
+            (5, ChordModifiers::NAT_11),
+            (6, ChordModifiers::SHARP_11),
+            (8, ChordModifiers::FLAT_13),
+            (9, ChordModifiers::NAT_13),
+            (6, ChordModifiers::FLAT_5),
+        ];
+
+        for &root in &pcs {
+            let rel_mask = rotate_mask_down(held_mask, root.semitones());
+            for (quality, base_rank) in BASE_QUALITIES {
+                let full_mask = quality_pc_mask(quality);
+                for omit5 in [false, true] {
+                    let core_mask = if omit5 {
+                        full_mask & !(1 << 7)
+                    } else {
+                        full_mask
+                    };
+                    // Every core tone (except possibly omitted 5th) must be present.
+                    if (rel_mask & core_mask) != core_mask {
+                        continue;
+                    }
+                    let extra_mask = rel_mask & !core_mask;
+                    let mut mods = if omit5 {
+                        ChordModifiers::OMIT_5
+                    } else {
+                        ChordModifiers::EMPTY
+                    };
+                    let mut explained = 0u16;
+                    let mut extra_count = 0u32;
+                    for pc in 1..12 {
+                        let bit = 1u16 << pc;
+                        if (extra_mask & bit) == 0 {
+                            continue;
+                        }
+                        if let Some(&(_, flag)) =
+                            EXTRA_TENSIONS.iter().find(|&&(semi, _)| semi == pc)
+                        {
+                            mods = mods.union(flag);
+                            explained |= bit;
+                            extra_count += 1;
+                        }
+                    }
+                    if explained != extra_mask || mods.is_empty() {
+                        continue;
+                    }
+                    let inversion_penalty = if root == bass { 0 } else { 40 };
+                    let omit_penalty = if omit5 { 6 } else { 0 };
+                    let score =
+                        100 + inversion_penalty + base_rank + omit_penalty + extra_count * 4;
+                    let mut candidate = Self::new(root, quality).with_modifiers(mods);
+                    if root != bass {
+                        candidate = candidate.over(bass);
+                    }
+                    if best.is_none_or(|(best_score, _)| score < best_score) {
+                        best = Some((score, candidate));
+                    }
+                }
+            }
+        }
+        best.map(|(_, chord)| chord)
+    }
+}
+
+/// 12-bit pitch-class mask of `quality` relative to its root.
+fn quality_pc_mask(quality: Quality) -> u16 {
+    let mut mask = 0u16;
+    for &interval in quality.intervals() {
+        mask |= 1u16 << interval.rem_euclid(OCTAVE);
+    }
+    mask
+}
+
+/// Rotates a 12-bit pitch-class mask down by `root` semitones so `root` becomes bit 0.
+fn rotate_mask_down(mask: u16, root: i32) -> u16 {
+    let shift = root.rem_euclid(OCTAVE) as u32;
+    let mask = mask & 0x0fff;
+    ((mask >> shift) | (mask << (12 - shift))) & 0x0fff
+}
+
+/// Preference rank for [`Chord::identify`]: lower is preferred when two qualities share the same
+/// pitch-class set (e.g. `Major` before `Add9`, `Minor7` before `Major6` when both match).
+fn quality_identify_rank(quality: Quality) -> u32 {
+    match quality {
+        Quality::Major | Quality::Minor => 0,
+        Quality::Dominant7 | Quality::Major7 | Quality::Minor7 => 2,
+        Quality::Sus4 | Quality::Sus2 | Quality::Diminished | Quality::Augmented => 4,
+        Quality::Power5 => 5,
+        Quality::HalfDiminished7
+        | Quality::Diminished7
+        | Quality::MinorMajor7
+        | Quality::Dominant7Sus4 => 6,
+        Quality::Major6 | Quality::Minor6 | Quality::Add9 | Quality::MinorAdd9 => 8,
+        Quality::Dominant9 | Quality::Major9 | Quality::Minor9 | Quality::Dominant9Sus4 => 10,
+        Quality::Major6Add9
+        | Quality::Minor6Add9
+        | Quality::Add4
+        | Quality::MinorAdd4
+        | Quality::Add11
+        | Quality::MinorAdd11 => 12,
+        Quality::Dominant7Flat9
+        | Quality::Dominant7Sharp9
+        | Quality::Dominant7Sharp5
+        | Quality::Dominant7Flat5
+        | Quality::Dominant7Sharp11
+        | Quality::Dominant7Flat13
+        | Quality::Major7Sharp11
+        | Quality::Major7Sharp5
+        | Quality::Major7Flat5
+        | Quality::Minor7Sharp5
+        | Quality::DiminishedMajor7
+        | Quality::Major7Sus4
+        | Quality::Dominant7Sus2
+        | Quality::Major7Sus2
+        | Quality::Sus4Add9 => 14,
+        Quality::Dominant11
+        | Quality::Major11
+        | Quality::Minor11
+        | Quality::Dominant13
+        | Quality::Major13
+        | Quality::Minor13
+        | Quality::Dominant13Sus4
+        | Quality::MinorMajor9
+        | Quality::MinorMajor11
+        | Quality::MinorMajor13
+        | Quality::HalfDiminished9
+        | Quality::HalfDiminished11
+        | Quality::Add13
+        | Quality::MinorAdd13 => 16,
+        Quality::Dominant7Altered | Quality::Quartal => 20,
     }
 }
 
@@ -695,5 +1526,134 @@ mod tests {
         assert!(g7.contains_midi(53), "F3");
         assert!(g7.contains_midi(77), "F5");
         assert!(!g7.contains_midi(60), "C is not in G7");
+    }
+
+    #[test]
+    fn altered_extended_omitted_and_polychord_symbols_parse_and_round_trip() {
+        let symbols = [
+            "G7b5",
+            "G7#5",
+            "G7b9",
+            "G7#9",
+            "G7#11",
+            "G7b13",
+            "G7alt",
+            "Fmaj7#11",
+            "Cmaj7#5",
+            "Cmaj7b5",
+            "Am7#5",
+            "Bm9b5",
+            "Bm11b5",
+            "BdimMaj7",
+            "G9sus4",
+            "G13sus4",
+            "Cmaj7sus4",
+            "G7sus2",
+            "Cmaj7sus2",
+            "Gsus4add9",
+            "Am6/9",
+            "AmMaj9",
+            "AmMaj11",
+            "AmMaj13",
+            "Amadd11",
+            "Cadd4",
+            "Amadd4",
+            "Cadd13",
+            "Amadd13",
+            "Cquartal",
+            "G7(b9,#11)",
+            "G7(#9,b13)",
+            "C(no3)",
+            "Am7(no5)",
+            "Cadd9(#11)",
+            "D//C",
+            "F#m//Cmaj7",
+        ];
+        for symbol in symbols {
+            let chord =
+                Chord::parse(symbol).unwrap_or_else(|| panic!("failed to parse `{symbol}`"));
+            let printed = chord.to_string();
+            assert_eq!(
+                Chord::parse(&printed),
+                Some(chord),
+                "`{symbol}` printed as `{printed}` did not round-trip"
+            );
+        }
+
+        // Aliases: aug7, augMaj7, dim(maj7), omit3, unparenthesized chained modifiers, pipe polychord.
+        assert_eq!(
+            Chord::parse("Gaug7").unwrap().quality,
+            Quality::Dominant7Sharp5
+        );
+        assert_eq!(
+            Chord::parse("CaugMaj7").unwrap().quality,
+            Quality::Major7Sharp5
+        );
+        assert_eq!(
+            Chord::parse("Bdim(maj7)").unwrap().quality,
+            Quality::DiminishedMajor7
+        );
+        assert_eq!(
+            Chord::parse("C(omit3)").unwrap(),
+            Chord::parse("C(no3)").unwrap()
+        );
+        assert_eq!(
+            Chord::parse("G7b9#11").unwrap(),
+            Chord::parse("G7(b9,#11)").unwrap()
+        );
+        assert_eq!(Chord::parse("D|C").unwrap(), Chord::parse("D//C").unwrap());
+
+        // Intervals reflect omissions and upper structures accurately.
+        assert_eq!(Chord::parse("C(no3)").unwrap().intervals(), vec![0, 7]);
+        assert_eq!(
+            Chord::parse("Cm7(no5)").unwrap().intervals(),
+            vec![0, 3, 10]
+        );
+        let poly = Chord::parse("D//C").unwrap();
+        assert_eq!(poly.intervals(), vec![0, 4, 7, 14, 18, 21]);
+        assert!(poly.contains(class("F#")));
+    }
+
+    #[test]
+    fn identify_recognizes_triads_sevenths_inversions_altered_and_no5_voicings() {
+        // Fewer than two distinct pitch classes cannot form a chord.
+        assert_eq!(Chord::identify(&[]), None);
+        assert_eq!(Chord::identify(&[60]), None);
+        assert_eq!(Chord::identify(&[48, 60, 72]), None);
+
+        assert_eq!(Chord::identify(&[60, 64, 67]).unwrap().to_string(), "C");
+        assert_eq!(Chord::identify(&[64, 67, 72]).unwrap().to_string(), "C/E");
+        assert_eq!(
+            Chord::identify(&[60, 64, 67, 71]).unwrap().to_string(),
+            "Cmaj7"
+        );
+        assert_eq!(
+            Chord::identify(&[60, 64, 67, 69]).unwrap().to_string(),
+            "C6"
+        );
+        assert_eq!(
+            Chord::identify(&[57, 60, 64, 67]).unwrap().to_string(),
+            "Am7"
+        );
+        assert_eq!(Chord::identify(&[60, 62, 67]).unwrap().to_string(), "Csus2");
+        assert_eq!(Chord::identify(&[55, 60, 62]).unwrap().to_string(), "Gsus4");
+        assert_eq!(Chord::identify(&[60, 67]).unwrap().to_string(), "C5");
+        assert_eq!(
+            Chord::identify(&[60, 64, 67, 70, 73]).unwrap().to_string(),
+            "C7b9"
+        );
+        assert_eq!(
+            Chord::identify(&[60, 64, 67, 70, 75]).unwrap().to_string(),
+            "C7#9"
+        );
+        assert_eq!(
+            Chord::identify(&[60, 65, 67, 70, 74]).unwrap().to_string(),
+            "C9sus4"
+        );
+        // Common jazz shell voicing (root + 3rd + 7th, omitted 5th).
+        assert_eq!(
+            Chord::identify(&[60, 64, 70]).unwrap().to_string(),
+            "C7(no5)"
+        );
     }
 }
