@@ -1150,6 +1150,17 @@ impl PianoRoll {
         } else {
             1.
         };
+        let layout = super::controls::TrackHeaderLayout::timeline(
+            stacked,
+            f32::from(window.viewport_size().height),
+            header_height,
+        );
+        let header_height = if layout == super::controls::TrackHeaderLayout::Short {
+            // Three touch rows and space for the singer badge.
+            header_height.max(3. * super::TOUCH_TARGET + 16.)
+        } else {
+            header_height
+        };
         let lane_height = |_track: TrackId| {
             let height = if track_view {
                 #[cfg(target_os = "android")]
@@ -1188,7 +1199,7 @@ impl PianoRoll {
                     let header = super::controls::track_header(
                         editor,
                         track,
-                        Some(stacked),
+                        layout,
                         index,
                         cx,
                         #[cfg(target_os = "android")]

@@ -538,7 +538,7 @@ impl PianoRoll {
                             .child(track_header(
                                 editor,
                                 &track,
-                                None,
+                                TrackHeaderLayout::List,
                                 index,
                                 cx,
                                 #[cfg(target_os = "android")]
@@ -929,10 +929,39 @@ pub(super) fn track_toolbar(editor: &Editor, list: bool, cx: &Context<PianoRoll>
         .children(midi_panel_button(cx))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrackHeaderLayout {
+    List,
+    Wide,
+    Stacked,
+    Short,
+}
+
+impl TrackHeaderLayout {
+    pub(super) fn timeline(stacked: bool, height: f32, row: f32) -> Self {
+        if !stacked {
+            Self::Wide
+        } else if height < row + 240. {
+            // Leave room for system bars, navigation, track tools and the ruler.
+            Self::Short
+        } else {
+            Self::Stacked
+        }
+    }
+}
+
+#[test]
+fn short_track_headers_prioritize_switches_only_when_stacked() {
+    use TrackHeaderLayout::*;
+    assert!(TrackHeaderLayout::timeline(true, 360., 168.) == Short);
+    assert!(TrackHeaderLayout::timeline(true, 720., 168.) == Stacked);
+    assert!(TrackHeaderLayout::timeline(false, 360., 168.) == Wide);
+}
+
 pub(super) fn track_header(
     editor: &Editor,
     track: &crate::editor::TrackRow<'_>,
-    timeline_stacked: Option<bool>,
+    layout: TrackHeaderLayout,
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
@@ -942,7 +971,8 @@ pub(super) fn track_header(
     let lang = ui_language();
     #[cfg(not(target_os = "android"))]
     let badge: Option<Div> = None;
-    let compact = timeline_stacked.unwrap_or(false);
+    let short = layout == TrackHeaderLayout::Short;
+    let compact = short || layout == TrackHeaderLayout::Stacked;
     let sound = track_sound::label(
         session,
         id,
@@ -972,6 +1002,27 @@ pub(super) fn track_header(
         .track(id)
         .expect("track row belongs to the project")
         .mixer;
+    let mut details = Some(
+        div()
+            .min_w_0()
+            .w_full()
+            .child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .text_color(rgb(if sound.is_unset() {
+                        palette().warning
+                    } else {
+                        palette().muted
+                    }))
+                    .child(if layout != TrackHeaderLayout::List {
+                        sound.text(lang)
+                    } else {
+                        sound.tooltip(lang)
+                    }),
+            )
+            .children(badge),
+    );
     let selected = track.selected;
     div()
         .flex()
@@ -979,7 +1030,7 @@ pub(super) fn track_header(
         .gap(px(4.))
         .rounded(px(8.))
         .px(px(4.))
-        .py(px(4.))
+        .py(px(if short { 0. } else { 4. }))
         .bg(rgb(if selected {
             palette().soft
         } else {
@@ -1000,11 +1051,13 @@ pub(super) fn track_header(
                 .items_center()
                 .gap(px(4.))
                 .when(compact, |row| row.flex_col().items_start())
+                .when(short, |row| row.h_full().gap(px(0.)))
                 .child(
                     div()
                         .id(("track", index))
                         .when(compact, |title| title.w_full())
-                        .flex_1()
+                        .when(!short, |title| title.flex_1())
+                        .when(short, |title| title.flex_none())
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -1015,22 +1068,7 @@ pub(super) fn track_header(
                                 .truncate()
                                 .child(format!("{}   {}", index + 1, track.name)),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .text_color(rgb(if sound.is_unset() {
-                                    palette().warning
-                                } else {
-                                    palette().muted
-                                }))
-                                .child(if timeline_stacked.is_some() {
-                                    sound.text(lang)
-                                } else {
-                                    sound.tooltip(lang)
-                                }),
-                        )
-                        .children(badge)
+                        .children(if short { None } else { details.take() })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| editor.select_header(id), cx)
                         })),
@@ -1054,8 +1092,9 @@ pub(super) fn track_header(
                         .into_iter()
                         .map(|(key, active, control, switch)| {
                             button((control, index), key.get(lang))
-                                .w(px(44.))
-                                .h(px(44.))
+                                .w(px(super::TOUCH_TARGET))
+                                .h(px(super::TOUCH_TARGET))
+                                .px(px(2.))
                                 .justify_center()
                                 .when(active, |b| {
                                     b.bg(rgb(if key == Key::MuteInitial {
@@ -1069,7 +1108,18 @@ pub(super) fn track_header(
                                 }))
                         }),
                     ),
-                ),
+                )
+                .children(details.map(|details| {
+                    div()
+                        .id(("track-sound", index))
+                        .min_h(px(super::TOUCH_TARGET))
+                        .w_full()
+                        .min_w_0()
+                        .child(details)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.select_header(id), cx)
+                        }))
+                })),
         )
 }
 
