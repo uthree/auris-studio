@@ -73,6 +73,11 @@ pub(crate) fn selected_style<'a>(
     styles.iter().find(|style| style.id == id)
 }
 
+/// Keep a sole teacher under Advanced unless a saved ID needs repair.
+pub(crate) fn query_in_basic(styles: &[VoicevoxStyle], input: &str) -> bool {
+    !styles.is_empty() && (styles.len() > 1 || selected_style(styles, input).is_none())
+}
+
 /// Both panels scroll the same list. Each host supplies its themed button.
 pub(crate) fn style_list<E: IntoElement>(
     id: &'static str,
@@ -111,6 +116,30 @@ pub(crate) fn suggested_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn teacher_visibility_depends_on_choice_and_saved_id() {
+        let teacher = VoicevoxStyle {
+            id: 6000,
+            singer: "Teacher".into(),
+            name: "Normal".into(),
+        };
+        assert!(!query_in_basic(&[], "6000"));
+        let single = std::slice::from_ref(&teacher);
+        assert!(!query_in_basic(single, " 6000 "));
+        assert!(query_in_basic(single, "7000"));
+        assert!(query_in_basic(single, ""));
+        assert!(query_in_basic(
+            &[
+                teacher.clone(),
+                VoicevoxStyle {
+                    id: 7000,
+                    ..teacher
+                }
+            ],
+            "6000"
+        ));
+    }
+
     #[test]
     fn selection_matches_trimmed_ids_in_the_active_role_only() {
         let styles = [VoicevoxStyle {
