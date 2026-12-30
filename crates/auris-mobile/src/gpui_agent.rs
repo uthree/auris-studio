@@ -4589,7 +4589,7 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(self.agent_history_controls(cx))
+                    .child(self.agent_history_controls(access, cx))
                     .when(
                         self.agent.can_compose()
                             && self.agent.can_attach_music()

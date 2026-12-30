@@ -577,7 +577,7 @@ impl PianoRoll {
                             row
                         }
                     }))
-                    .child(history_controls(cx))
+                    .child(editor_history_controls(Some(nav), Some(editor), cx))
                     .child(super::history::open_button(cx))
                     .child(super::problems::open_button(cx))
             }
@@ -1852,42 +1852,54 @@ pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {
 
 #[cfg(target_os = "android")]
 impl PianoRoll {
-    pub(crate) fn agent_history_controls(&self, cx: &Context<Self>) -> Div {
-        let available = self.editor.as_ref().map_or([false; 2], |editor| {
-            [editor.session().can_undo(), editor.session().can_redo()]
-        });
-        history_buttons(cx, available, |label| button(label, label))
+    pub(crate) fn agent_history_controls(
+        &self,
+        access: Option<&super::access::Frame>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let nav = access.cloned().map(|frame| super::Navigation { frame });
+        editor_history_controls(nav.as_ref(), self.editor.as_ref().ok(), cx)
     }
+}
+
+pub(super) fn editor_history_controls(
+    nav: Option<&super::Navigation>,
+    editor: Option<&Editor>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let available = editor.map_or([false; 2], |editor| {
+        [editor.session().can_undo(), editor.session().can_redo()]
+    });
+    history_buttons(nav, cx, available, |label| button(label, label))
 }
 
 pub(super) fn history_controls_with(
     cx: &Context<PianoRoll>,
     make_button: impl Fn(&'static str) -> Stateful<Div>,
 ) -> Div {
-    history_buttons(cx, [true; 2], make_button)
+    history_buttons(None, cx, [true; 2], make_button)
 }
 
 fn history_buttons(
+    nav: Option<&super::Navigation>,
     cx: &Context<PianoRoll>,
     available: [bool; 2],
     make_button: impl Fn(&'static str) -> Stateful<Div>,
 ) -> Div {
     div().flex().flex_wrap().gap(px(6.)).children(
         [
-            (
-                auris_i18n::Key::CmdUndo.get(ui_language()),
-                Editor::undo as fn(&mut Editor),
-            ),
-            (auris_i18n::Key::CmdRedo.get(ui_language()), Editor::redo),
+            (auris_i18n::Key::CmdUndo, Editor::undo as fn(&mut Editor)),
+            (auris_i18n::Key::CmdRedo, Editor::redo),
         ]
         .into_iter()
         .zip(available)
-        .map(|((label, action), enabled)| {
+        .map(|((key, action), enabled)| {
+            let label = key.get(ui_language());
             let control = make_button(label);
             if !enabled {
                 return control.opacity(0.45);
             }
-            control.on_click(cx.listener(move |view, _, _, cx| {
+            let apply = move |view: &mut PianoRoll, cx: &mut Context<PianoRoll>| {
                 view.edit(
                     |editor| {
                         action(editor);
@@ -1895,7 +1907,11 @@ fn history_buttons(
                     },
                     cx,
                 )
-            }))
+            };
+            match nav {
+                Some(nav) => nav.bind(control, key as usize, label, false, cx, apply),
+                None => control.on_click(cx.listener(move |view, _, _, cx| apply(view, cx))),
+            }
         }),
     )
 }

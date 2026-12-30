@@ -21,7 +21,7 @@ use super::{
     arrangement_paint::{clip_fades, clip_notes, clip_title_strip, clip_waveform, region_tint},
     automation::AutomationEditor,
     automation_geometry, button,
-    controls::history_controls,
+    controls::editor_history_controls,
     harmony::harmony_lanes,
     pointer_input::{Pointer, pointer_input, scrolling_input},
     transport::RulerGesture,
@@ -1002,7 +1002,7 @@ impl PianoRoll {
                     );
                 },
             ))
-            .child(history_controls(cx))
+            .child(editor_history_controls(Some(tools), Some(editor), cx))
             .children((!state.overview && state.page > 0).then(|| {
                 tools.bind(
                     button("arrangement-prev", Key::MobilePrevious.get(ui_language())),
