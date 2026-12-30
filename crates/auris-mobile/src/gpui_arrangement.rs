@@ -776,6 +776,7 @@ impl PianoRoll {
 
     pub(super) fn render_arrangement(
         &mut self,
+        nav: &super::Navigation,
         pane_width: Pixels,
         available_height: Pixels,
         window: &crate::gpui::Window,
@@ -926,46 +927,72 @@ impl PianoRoll {
             .captions
             .unwrap_or(track_view && !editor.project().lyrics.is_empty());
         #[cfg(target_os = "android")]
-        let caption_toggle = button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
-            .when(captions, |b| b.bg(rgb(palette().selected)))
-            .on_click(cx.listener(move |view, _, _, cx| {
+        let strip = super::Navigation {
+            frame: nav.frame.tools(),
+        };
+        #[cfg(target_os = "android")]
+        let tools = if track_view { &strip } else { nav };
+        #[cfg(not(target_os = "android"))]
+        let tools = nav;
+        #[cfg(target_os = "android")]
+        let caption_toggle = tools.bind(
+            button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
+                .when(captions, |b| b.bg(rgb(palette().selected))),
+            Key::CmdShowLyricsLane as usize,
+            Key::CmdShowLyricsLane.get(ui_language()),
+            captions,
+            cx,
+            move |view, cx| {
                 view.arrangement.captions = Some(!captions);
                 view.arrangement.caption_at = None;
                 view.arrangement.caption_tap = None;
                 view.arrangement.caption_drag = None;
                 cx.notify();
-            }));
+            },
+        );
+        let grid_title = format!(
+            "{} {}",
+            Key::Grid.get(ui_language()),
+            grid_label_for(range.grid.raw(), Key::GridFree.get(ui_language()))
+        );
         let controls = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap(px(6.))
             .child(
-                button(
-                    "arrangement-zoom",
-                    if state.overview {
-                        Key::MobileFourBars.get(ui_language())
-                    } else {
-                        Key::MobileOverview.get(ui_language())
-                    },
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.overview = !view.arrangement.overview;
-                    view.arrangement.viewport.follow = false;
-                    cx.notify();
-                })),
-            )
-            .child(
-                button(
-                    "project-grid",
-                    format!(
-                        "{} {}",
-                        Key::Grid.get(ui_language()),
-                        grid_label_for(range.grid.raw(), Key::GridFree.get(ui_language()))
+                tools.bind(
+                    button(
+                        "arrangement-zoom",
+                        if state.overview {
+                            Key::MobileFourBars.get(ui_language())
+                        } else {
+                            Key::MobileOverview.get(ui_language())
+                        },
                     ),
-                )
-                .px(px(7.))
-                .on_click(cx.listener(move |view, _, _, cx| {
+                    Key::MobileOverview as usize,
+                    (if state.overview {
+                        Key::MobileFourBars
+                    } else {
+                        Key::MobileOverview
+                    })
+                    .get(ui_language()),
+                    false,
+                    cx,
+                    |view, cx| {
+                        view.arrangement.overview = !view.arrangement.overview;
+                        view.arrangement.viewport.follow = false;
+                        cx.notify();
+                    },
+                ),
+            )
+            .child(tools.bind(
+                button("project-grid", grid_title.clone()).px(px(7.)),
+                Key::Grid as usize,
+                &grid_title,
+                false,
+                cx,
+                move |view, cx| {
                     view.edit(
                         |editor| {
                             editor.set_project_grid(Ticks(next_grid(range.grid.raw())));
@@ -973,26 +1000,36 @@ impl PianoRoll {
                         },
                         cx,
                     );
-                })),
-            )
+                },
+            ))
             .child(history_controls(cx))
             .children((!state.overview && state.page > 0).then(|| {
-                button("arrangement-prev", Key::MobilePrevious.get(ui_language())).on_click(
-                    cx.listener(|view, _, _, cx| {
+                tools.bind(
+                    button("arrangement-prev", Key::MobilePrevious.get(ui_language())),
+                    Key::MobilePrevious as usize,
+                    Key::MobilePrevious.get(ui_language()),
+                    false,
+                    cx,
+                    |view, cx| {
                         view.arrangement.viewport.page();
                         view.arrangement.page -= 1;
                         cx.notify();
-                    }),
+                    },
                 )
             }))
             .children(
                 (!state.overview && state.page < u32::MAX / PAGE_BARS - 1).then(|| {
-                    button("arrangement-next", Key::MobileNext.get(ui_language())).on_click(
-                        cx.listener(|view, _, _, cx| {
+                    tools.bind(
+                        button("arrangement-next", Key::MobileNext.get(ui_language())),
+                        Key::MobileNext as usize,
+                        Key::MobileNext.get(ui_language()),
+                        false,
+                        cx,
+                        |view, cx| {
                             view.arrangement.viewport.page();
                             view.arrangement.page += 1;
                             cx.notify();
-                        }),
+                        },
                     )
                 }),
             );
@@ -1042,19 +1079,25 @@ impl PianoRoll {
                     Key::InspectorClip.get(ui_language()),
                     clip.name
                 );
-                let toggle = super::controls::track_clip_row(
-                    "arrangement-clip-tools",
+                let toggle = nav.bind(
+                    super::controls::track_clip_row(
+                        "arrangement-clip-tools",
+                        &label,
+                        track_color,
+                        state.clip_tools,
+                    ),
+                    Key::InspectorClip as usize,
                     &label,
-                    track_color,
                     state.clip_tools,
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.clip_tools = !view.arrangement.clip_tools;
-                    cx.notify();
-                }));
+                    cx,
+                    |view, cx| {
+                        view.arrangement.clip_tools = !view.arrangement.clip_tools;
+                        cx.notify();
+                    },
+                );
                 let actions = state
                     .clip_tools
-                    .then(|| super::controls::clip_actions(editor, clip, playhead, cx));
+                    .then(|| super::controls::clip_actions(nav, editor, clip, playhead, cx));
                 if short {
                     ruler_clip = Some(toggle);
                     actions
@@ -1174,6 +1217,12 @@ impl PianoRoll {
                     .chain(plots.contains_key(&id).then_some(TrackLane::Automation(id)))
             })
             .collect();
+        #[cfg(target_os = "android")]
+        let rows = &super::Navigation {
+            frame: nav.frame.scrolling(&state.rows),
+        };
+        #[cfg(not(target_os = "android"))]
+        let rows = nav;
         let labels = div()
             .w(key_width)
             .flex_shrink_0()
@@ -1186,6 +1235,7 @@ impl PianoRoll {
                 let dimmed = header_state::dimmed(has_solo, mixer.solo);
                 if track_view && zoom >= 1. {
                     let header = super::controls::track_header(
+                        rows,
                         editor,
                         track,
                         Some(stacked),
@@ -1271,41 +1321,47 @@ impl PianoRoll {
                         palette().surface
                     }))
                     .child(
-                        div()
-                            .id(("arrangement-select-track", index))
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .flex_1()
-                            .text_size(label_font)
-                            .min_w_0()
-                            .truncate()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(div().flex_1().min_w_0().truncate().child(format!(
-                                        "{}   {}",
-                                        index + 1,
-                                        track.name
-                                    )))
-                                    .children(status),
-                            )
-                            .children({
-                                #[cfg(target_os = "android")]
-                                let badge = self.singer.header_badge(editor, track.id);
-                                #[cfg(not(target_os = "android"))]
-                                let badge: Option<Div> = None;
-                                badge
-                            })
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        rows.bind(
+                            div()
+                                .id(("arrangement-select-track", index))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .flex_1()
+                                .text_size(label_font)
+                                .min_w_0()
+                                .truncate()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .child(div().flex_1().min_w_0().truncate().child(format!(
+                                            "{}   {}",
+                                            index + 1,
+                                            track.name
+                                        )))
+                                        .children(status),
+                                )
+                                .children({
+                                    #[cfg(target_os = "android")]
+                                    let badge = self.singer.header_badge(editor, track.id);
+                                    #[cfg(not(target_os = "android"))]
+                                    let badge: Option<Div> = None;
+                                    badge
+                                }),
+                            (1 << 26) + 4 * index,
+                            &format!("{}. {}", index + 1, track.name),
+                            track.selected,
+                            cx,
+                            move |view, cx| {
                                 if view.panel == Panel::Mixer {
                                     view.master_mixer = false;
                                     view.parameter_preview = None;
                                 }
                                 view.edit(|editor| editor.select_header(id), cx);
-                            })),
+                            },
+                        ),
                     );
                 #[cfg(target_os = "android")]
                 let label = label.children(
@@ -1815,11 +1871,11 @@ impl PianoRoll {
             );
             #[cfg(not(target_os = "android"))]
             let (lyrics_button, lyrics_lane) = (None::<Div>, None::<Div>);
-            let toolbar = super::controls::track_toolbar(editor, false, cx);
+            let toolbar = super::controls::track_toolbar(tools, editor, false, cx);
             let has_harmony = !harmony.keys.is_constant() || !harmony.is_empty();
             let show_harmony = has_harmony && !state.hide_track_harmony;
             #[cfg(target_os = "android")]
-            let structure_button = Some(self.structure_toggle(cx));
+            let structure_button = Some(self.structure_toggle(tools, cx));
             #[cfg(not(target_os = "android"))]
             let (structure_button, structure_lane) = (None::<Div>, None::<Div>);
             let ruler_row = div()
@@ -1875,34 +1931,50 @@ impl PianoRoll {
                 .child(
                     div()
                         .id("track-tools")
+                        .map(|strip| {
+                            #[cfg(target_os = "android")]
+                            let strip = strip.track_scroll(&tools.frame.scroll);
+                            strip
+                        })
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .overflow_x_scroll()
                         .gap(px(6.))
                         .child(
-                            button(
-                                "follow-tracks",
+                            tools.bind(
+                                button(
+                                    "follow-tracks",
+                                    Key::MobileFollowPlayhead.get(ui_language()),
+                                )
+                                .flex_shrink_0()
+                                .when(state.viewport.follow, |b| b.bg(rgb(palette().selected))),
+                                Key::MobileFollowPlayhead as usize,
                                 Key::MobileFollowPlayhead.get(ui_language()),
-                            )
-                            .flex_shrink_0()
-                            .when(state.viewport.follow, |b| b.bg(rgb(palette().selected)))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                let state = &mut view.arrangement;
-                                state.viewport.follow = !state.viewport.follow;
-                                if state.viewport.follow {
-                                    state.overview = false;
-                                    state.center_requested = true;
-                                }
-                                cx.notify();
-                            })),
+                                state.viewport.follow,
+                                cx,
+                                |view, cx| {
+                                    let state = &mut view.arrangement;
+                                    state.viewport.follow = !state.viewport.follow;
+                                    if state.viewport.follow {
+                                        state.overview = false;
+                                        state.center_requested = true;
+                                    }
+                                    cx.notify();
+                                },
+                            ),
                         )
                         .children(structure_button.map(|button| button.flex_shrink_0()))
                         .child(
-                            button("track-harmony", Key::MenuHarmony.get(ui_language()))
-                                .flex_shrink_0()
-                                .when(show_harmony, |b| b.bg(rgb(palette().selected)))
-                                .on_click(cx.listener(move |view, _, _, cx| {
+                            tools.bind(
+                                button("track-harmony", Key::MenuHarmony.get(ui_language()))
+                                    .flex_shrink_0()
+                                    .when(show_harmony, |b| b.bg(rgb(palette().selected))),
+                                Key::MenuHarmony as usize,
+                                Key::MenuHarmony.get(ui_language()),
+                                show_harmony,
+                                cx,
+                                move |view, cx| {
                                     view.release_audition();
                                     view.arrangement.chord_sweep = false;
                                     if has_harmony {
@@ -1912,7 +1984,8 @@ impl PianoRoll {
                                         view.show_panel(Panel::Harmony, cx);
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            ),
                         )
                         .children(lyrics_button)
                         .child(toolbar.flex_nowrap().flex_shrink_0())
@@ -1972,7 +2045,7 @@ impl PianoRoll {
             .child(automation_action)
             .children({
                 #[cfg(target_os = "android")]
-                let toggle = Some(self.structure_toggle(cx));
+                let toggle = Some(self.structure_toggle(tools, cx));
                 #[cfg(not(target_os = "android"))]
                 let toggle = None::<crate::gpui::Stateful<Div>>;
                 toggle
@@ -2080,7 +2153,7 @@ impl PianoRoll {
             .children((!placing).then_some(clip_actions).flatten())
             .children(
                 (!placing)
-                    .then(|| super::controls::paste_clip_button(editor, playhead, cx))
+                    .then(|| super::controls::paste_clip_button(nav, editor, playhead, cx))
                     .flatten(),
             )
             .children(automation_actions)

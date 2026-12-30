@@ -1305,6 +1305,12 @@ struct Navigation {
 }
 
 impl Navigation {
+    fn finish(&self, panel: Div) -> Div {
+        #[cfg(target_os = "android")]
+        let panel = panel.relative().child(self.frame.publish());
+        panel
+    }
+
     fn bind(
         &self,
         button: Stateful<Div>,
@@ -1865,19 +1871,19 @@ impl PianoRoll {
             return panel.relative().child(nav.frame.publish());
         }
         #[cfg(target_os = "android")]
-        let panel = panel.relative().child(nav.frame.publish());
-        #[cfg(target_os = "android")]
         if self.panel == Panel::Analysis {
-            return panel.child(self.render_music_analysis(cx));
+            return nav.finish(panel.child(self.render_music_analysis(cx)));
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::AudioClip {
-            return panel
-                .child(self.render_audio_clip_options(cx))
-                .children(self.message.clone().map(panel_message));
+            return nav.finish(
+                panel
+                    .child(self.render_audio_clip_options(cx))
+                    .children(self.message.clone().map(panel_message)),
+            );
         }
         if self.panel == Panel::Automation {
-            return panel.child(self.render_automation_choices(cx));
+            return nav.finish(panel.child(self.render_automation_choices(cx)));
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.event_list.open {
@@ -1885,24 +1891,26 @@ impl PianoRoll {
                 .render_event_list(px(370.), false, cx)
                 .flex_none()
                 .w(px(370.));
-            return panel
-                .child(
-                    div().relative().flex_1().min_h_0().child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .gap(px(8.))
-                            .child(self.render_grid(
-                                window.rem_size(),
-                                width - px(378.),
-                                compact,
-                                cx,
-                            ))
-                            .child(table),
-                    ),
-                )
-                .children(self.message.clone().map(panel_message));
+            return nav.finish(
+                panel
+                    .child(
+                        div().relative().flex_1().min_h_0().child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .gap(px(8.))
+                                .child(self.render_grid(
+                                    window.rem_size(),
+                                    width - px(378.),
+                                    compact,
+                                    cx,
+                                ))
+                                .child(table),
+                        ),
+                    )
+                    .children(self.message.clone().map(panel_message)),
+            );
         }
         #[cfg(target_os = "android")]
         let panel = panel.when(self.panel == Panel::Recording, |panel| {
@@ -1981,17 +1989,19 @@ impl PianoRoll {
             },
         );
         if track_timeline || self.panel == Panel::Arrangement {
-            return panel
-                .child(self.render_arrangement(width, available_height, window, cx))
-                .children(self.message.clone().map(panel_message));
+            return nav.finish(
+                panel
+                    .child(self.render_arrangement(&nav, width, available_height, window, cx))
+                    .children(self.message.clone().map(panel_message)),
+            );
         }
         if split_available
             && self.split_arrangement
             && let Some((left, right)) = panes
         {
-            let arrangement = self.render_arrangement(left, available_height, window, cx);
+            let arrangement = self.render_arrangement(&nav, left, available_height, window, cx);
             let detail = if self.panel == Panel::Mixer {
-                self.controls(window, cx)
+                self.controls(&nav, window, cx)
             } else {
                 self.render_grid(window.rem_size(), right, false, cx)
                     .into_any_element()
@@ -2017,25 +2027,27 @@ impl PianoRoll {
                     .overflow_hidden()
                     .child(content)
             };
-            return panel
-                .child(
-                    div().relative().flex_1().min_h_0().child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .gap(px(8.))
-                            .child(pane(
-                                "split-arrangement",
-                                left,
-                                arrangement.into_any_element(),
-                                true,
-                            ))
-                            .child(pane("split-detail", right, detail, false)),
-                    ),
-                )
-                .children(self.message.clone().map(panel_message))
-                .children(self.render_parameter_choice(window, cx));
+            return nav.finish(
+                panel
+                    .child(
+                        div().relative().flex_1().min_h_0().child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .gap(px(8.))
+                                .child(pane(
+                                    "split-arrangement",
+                                    left,
+                                    arrangement.into_any_element(),
+                                    true,
+                                ))
+                                .child(pane("split-detail", right, detail, false)),
+                        ),
+                    )
+                    .children(self.message.clone().map(panel_message))
+                    .children(self.render_parameter_choice(window, cx)),
+            );
         }
         if self.panel != Panel::Roll {
             let message = self.message.clone();
@@ -2046,13 +2058,17 @@ impl PianoRoll {
                     || message.as_ref() != auris_i18n::Key::SingerCancelling.get(ui_language())
             });
             let panel = panel.children(message.map(panel_message));
-            return panel
-                .child(self.controls(window, cx))
-                .children(self.render_parameter_choice(window, cx));
+            return nav.finish(
+                panel
+                    .child(self.controls(&nav, window, cx))
+                    .children(self.render_parameter_choice(window, cx)),
+            );
         }
-        panel
-            .child(self.render_grid(window.rem_size(), width, compact, cx))
-            .children(self.message.clone().map(panel_message))
+        nav.finish(
+            panel
+                .child(self.render_grid(window.rem_size(), width, compact, cx))
+                .children(self.message.clone().map(panel_message)),
+        )
     }
 }
 

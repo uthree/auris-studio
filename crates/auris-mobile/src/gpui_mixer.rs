@@ -134,7 +134,7 @@ pub(super) fn mixer_controls(
             Panel::SignalFlow,
             cx,
         ))
-        .child(super::routing::add_bus_button(cx));
+        .child(super::routing::add_bus_button(None, cx));
     let controls = div()
         .flex()
         .flex_col()

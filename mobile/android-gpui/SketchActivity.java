@@ -1990,7 +1990,8 @@ public final class SketchActivity extends NativeActivity {
         final int action;
 
         final boolean textOnly;
-        boolean inList, canScrollUp, canScrollDown;
+        int scrollRegion;
+        boolean canScrollUp, canScrollDown;
 
         AccessiblePeer(long token, int action, boolean textOnly, boolean live) {
             super(SketchActivity.this);
@@ -2024,11 +2025,11 @@ public final class SketchActivity extends NativeActivity {
         @Override public boolean performAccessibilityAction(int id, Bundle args) {
             if (accessTokenForScreen != token || accessLayer == null || !isShown()) return false;
             if (canScrollUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
-                activateAccessibleControl(token, inList ? -3 : -1);
+                activateAccessibleControl(token, -1 - 2 * scrollRegion);
                 return true;
             }
             if (canScrollDown && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
-                activateAccessibleControl(token, inList ? -4 : -2);
+                activateAccessibleControl(token, -2 - 2 * scrollRegion);
                 return true;
             }
             return super.performAccessibilityAction(id, args);
@@ -2093,9 +2094,11 @@ public final class SketchActivity extends NativeActivity {
                         peer = new AccessiblePeer(token, action, node.getBoolean(7), node.getBoolean(8));
                         accessLayer.addView(peer, Math.min(i, accessLayer.getChildCount()));
                     }
-                    peer.inList = node.getBoolean(9);
-                    boolean up = frame.getBoolean(peer.inList ? 3 : 0);
-                    boolean down = frame.getBoolean(peer.inList ? 4 : 1);
+                    peer.scrollRegion = node.getInt(9);
+                    // Frame slot 2 contains the nodes, between the primary and nested limits.
+                    int limits = peer.scrollRegion == 0 ? 0 : 1 + 2 * peer.scrollRegion;
+                    boolean up = frame.getBoolean(limits);
+                    boolean down = frame.getBoolean(limits + 1);
                     if (peer.canScrollUp != up || peer.canScrollDown != down) {
                         peer.canScrollUp = up;
                         peer.canScrollDown = down;

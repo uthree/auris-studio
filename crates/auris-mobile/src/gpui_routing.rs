@@ -14,9 +14,18 @@ use super::{
     mixer_routing_ui::{destination_name, output_choices, output_summary, sidechain_choices},
 };
 
-pub(super) fn add_bus_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("add-bus", Key::MenuNewBusTrack.get(ui_language())).on_click(cx.listener(
-        |view, _, _, cx| {
+pub(super) fn add_bus_button(
+    access: Option<&super::access::Frame>,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    super::access::control(
+        access,
+        button("add-bus", Key::MenuNewBusTrack.get(ui_language())),
+        Key::MenuNewBusTrack as usize,
+        Key::MenuNewBusTrack.get(ui_language()).to_owned(),
+        false,
+        cx,
+        |view, cx| {
             view.edit(
                 |editor| {
                     let name = messages::new_bus_name(ui_language(), editor.track_rows().len() + 1);
@@ -28,7 +37,7 @@ pub(super) fn add_bus_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
             view.master_mixer = false;
             view.parameter_preview = None;
         },
-    ))
+    )
 }
 
 pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoRoll>) -> Div {
