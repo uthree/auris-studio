@@ -680,6 +680,7 @@ impl PianoRoll {
             Preview::Failed(error) => return frame.child(error.clone()),
             Preview::Ready(conversation) => conversation,
         };
+        let reading = access.map(|frame| frame.scrolling(&self.agent.preview_scroll));
         let messages = &conversation.transcript.messages;
         let start = self.agent.preview_window.start(messages.len());
         let transcript = div()
@@ -694,7 +695,13 @@ impl PianoRoll {
             .child(conversation_title(&conversation.info))
             .children(self.copy_conversation_button(conversation, true, cx))
             .children(messages[start..].iter().map(|message| {
-                self.render_agent_message(message, &conversation.info.id, true, cx)
+                self.render_agent_message(
+                    reading.as_ref(),
+                    message,
+                    &conversation.info.id,
+                    true,
+                    cx,
+                )
             }));
         frame
             .child(transcript)
@@ -730,6 +737,7 @@ impl PianoRoll {
 
     pub(super) fn render_agent_message(
         &self,
+        access: Option<&Frame>,
         message: &ConversationMessage,
         conversation: &str,
         preview: bool,
@@ -889,6 +897,13 @@ impl PianoRoll {
                 unreachable!("choice cards use their own layout")
             }
         };
+        let role = key.map(|key| key.get(ui_language())).unwrap_or_default();
+        let label = if role.is_empty() {
+            text.clone()
+        } else {
+            format!("{role} · {text}")
+        };
+        let row = (id as usize & 0x7f_ffff) + 16;
         let entry = div()
             .flex()
             .flex_col()
@@ -1018,25 +1033,42 @@ impl PianoRoll {
         );
         match detail {
             Some(detail) => entry
-                .child(
+                .when_some(access, |entry, frame| {
+                    let visible = if expanded.contains(&id) {
+                        detail.as_str()
+                    } else {
+                        failure.as_deref().unwrap_or_default()
+                    };
+                    if visible.is_empty() {
+                        entry
+                    } else {
+                        frame.readable(entry, row, visible.to_owned())
+                    }
+                })
+                .child(control(
+                    access,
                     button(("agent-message-details", id as usize), "")
                         .w_full()
                         .min_h(px(44.))
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(text))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let expanded = if preview {
-                                &mut view.agent.preview_expanded
-                            } else {
-                                &mut view.agent.expanded_message
-                            };
-                            if let Some(index) = expanded.iter().position(|&open| open == id) {
-                                expanded.remove(index);
-                            } else {
-                                expanded.push(id);
-                            }
-                            cx.notify();
-                        })),
-                )
+                        .child(div().flex_1().min_w_0().text_ellipsis().child(text)),
+                    (1 << 24) + row,
+                    label,
+                    expanded.contains(&id),
+                    cx,
+                    move |view, cx| {
+                        let expanded = if preview {
+                            &mut view.agent.preview_expanded
+                        } else {
+                            &mut view.agent.expanded_message
+                        };
+                        if let Some(index) = expanded.iter().position(|&open| open == id) {
+                            expanded.remove(index);
+                        } else {
+                            expanded.push(id);
+                        }
+                        cx.notify();
+                    },
+                ))
                 .children(failure.filter(|_| !expanded.contains(&id)).map(|reason| {
                     div()
                         .min_w_0()
@@ -1045,6 +1077,7 @@ impl PianoRoll {
                 }))
                 .children((expanded.contains(&id)).then_some(detail)),
             None => entry
+                .when_some(access, |entry, frame| frame.readable(entry, row, label))
                 .child(match &message.content {
                     ConversationContent::Assistant { .. } => {
                         crate::agent_messages::assistant_message(

@@ -102,6 +102,7 @@ pub(super) struct Bridge {
     page: Option<Page>,
     scroll: ScrollHandle,
     list: ScrollHandle,
+    active_list: Rc<RefCell<ScrollHandle>>,
     token: i64,
     _listener: Task<()>,
     last: Rc<RefCell<String>>,
@@ -131,7 +132,11 @@ impl Bridge {
                         if matches!(action, -4..=-1) {
                             // -1/-2 page the primary surface. -3/-4 always page the inner list.
                             let list = action <= -3;
-                            let scroll = if list { &bridge.list } else { &bridge.scroll };
+                            let scroll = if list {
+                                bridge.active_list.borrow().clone()
+                            } else {
+                                bridge.scroll.clone()
+                            };
                             let mut offset = scroll.offset();
                             let step = if matches!(action, -1 | -3) { 0.8 } else { -0.8 };
                             let size = scroll.bounds().size;
@@ -168,6 +173,7 @@ impl Bridge {
             page,
             scroll,
             list: Default::default(),
+            active_list: Default::default(),
             actions: Default::default(),
             _listener: listener,
             last: Default::default(),
@@ -178,6 +184,7 @@ impl Bridge {
         Frame {
             in_list: false,
             list: self.list.clone(),
+            active_list: self.active_list.clone(),
             horizontal: self.layout == Layout::CompactToolbar,
             scroll: self.scroll.clone(),
             token: self.token,
@@ -214,6 +221,7 @@ fn send(token: i64, data: &str) -> Result<(), String> {
 pub(crate) struct Frame {
     in_list: bool,
     list: ScrollHandle,
+    active_list: Rc<RefCell<ScrollHandle>>,
     horizontal: bool,
     actions: Actions,
     visible: Actions,
@@ -232,9 +240,14 @@ const CHECK: usize = TEXT_BASE + (1 << 24);
 impl Frame {
     /// List controls share the action registry but page independently of navigation.
     pub(crate) fn list_frame(&self) -> Self {
+        self.scrolling(&self.list)
+    }
+
+    pub(crate) fn scrolling(&self, scroll: &ScrollHandle) -> Self {
+        self.active_list.replace(scroll.clone());
         Self {
             in_list: true,
-            scroll: self.list.clone(),
+            scroll: scroll.clone(),
             ..self.clone()
         }
     }
@@ -284,41 +297,56 @@ impl Frame {
         selected: bool,
         handler: Option<Handler>,
     ) -> Stateful<Div> {
+        button
+            .relative()
+            .child(self.marker(id, label, selected, handler))
+    }
+
+    /// Expose visible text without adding a touch target or a live announcement.
+    pub(crate) fn readable(&self, element: Div, index: usize, text: String) -> Div {
+        let id = TEXT_BASE + (1 << 25) + index;
+        element.relative().child(self.marker(id, text, false, None))
+    }
+
+    fn marker(
+        &self,
+        id: usize,
+        label: String,
+        selected: bool,
+        handler: Option<Handler>,
+    ) -> impl IntoElement + use<> {
         let in_list = self.in_list;
         let visible_actions = self.visible.clone();
         let nodes = self.nodes.clone();
-        button.relative().child(
-            canvas(
-                |_, _, _| (),
-                move |area, (), window, _| {
-                    let visible = area.intersect(&window.content_mask().bounds);
-                    if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
-                        return;
-                    }
-                    if let Some(run) = &handler {
-                        visible_actions.borrow_mut().insert(id, run.clone());
-                    }
-                    let physical = |n: crate::gpui::Pixels| {
-                        (f32::from(n) * window.scale_factor()).round() as i32
-                    };
-                    nodes.borrow_mut().push(serde_json::json!([
-                        id,
-                        label,
-                        physical(visible.origin.x),
-                        physical(visible.origin.y),
-                        physical(visible.size.width),
-                        physical(visible.size.height),
-                        selected,
-                        id >= TEXT_BASE,
-                        id == MESSAGE || id == CHECK,
-                        in_list
-                    ]));
-                },
-            )
-            .absolute()
-            .inset_0()
-            .size_full(),
+        canvas(
+            |_, _, _| (),
+            move |area, (), window, _| {
+                let visible = area.intersect(&window.content_mask().bounds);
+                if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                    return;
+                }
+                if let Some(run) = &handler {
+                    visible_actions.borrow_mut().insert(id, run.clone());
+                }
+                let physical =
+                    |n: crate::gpui::Pixels| (f32::from(n) * window.scale_factor()).round() as i32;
+                nodes.borrow_mut().push(serde_json::json!([
+                    id,
+                    label,
+                    physical(visible.origin.x),
+                    physical(visible.origin.y),
+                    physical(visible.size.width),
+                    physical(visible.size.height),
+                    selected,
+                    id >= TEXT_BASE,
+                    id == MESSAGE || id == CHECK,
+                    in_list
+                ]));
+            },
         )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     pub(super) fn publish(&self) -> impl IntoElement + use<> {
@@ -326,7 +354,7 @@ impl Frame {
         let visible = self.visible.clone();
         let scroll = self.scroll.clone();
         let horizontal = self.horizontal;
-        let list = self.list.clone();
+        let list = self.active_list.clone();
         let token = self.token;
         let last = self.last.clone();
         let nodes = self.nodes.clone();
@@ -341,6 +369,7 @@ impl Frame {
                 } else {
                     (-offset.y, limit.y)
                 };
+                let list = list.borrow();
                 let list_y = -list.offset().y;
                 let data = serde_json::json!([
                     position > px(1.),

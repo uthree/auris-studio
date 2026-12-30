@@ -132,6 +132,7 @@ enum Input {
 }
 
 struct Approval {
+    access_id: usize,
     operation: auris_session::agent_policy::Operation,
     id: u64,
     label: &'static str,
@@ -145,6 +146,10 @@ struct Approval {
 
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
+        // Worker request IDs may repeat across sessions. Never reuse a native
+        // approval action while a delayed Android click could still arrive.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1 << 25);
+        let access_id = NEXT.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
         let tool = event["tool"].as_str()?;
         if matches!(
             tool,
@@ -171,6 +176,7 @@ impl Approval {
                 summary,
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -187,6 +193,7 @@ impl Approval {
                     .replace("{attachment}", command["attachment"].as_str()?),
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -206,6 +213,7 @@ impl Approval {
                 summary: tool.to_owned(),
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -221,6 +229,7 @@ impl Approval {
                 summary: serde_json::to_string_pretty(&command["operation"]).ok()?,
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -820,6 +829,7 @@ impl Approval {
                     | Command::SuggestIssueReport { .. }
                     | Command::ReportStatus { .. }
             ),
+            access_id,
             details: false,
         })
     }
@@ -4080,6 +4090,7 @@ impl PianoRoll {
             return frame.children(self.agent.status_text()).child(setup);
         }
         let awaiting = self.agent.pending.is_some();
+        let reading = access.map(|frame| frame.scrolling(&self.agent.scroll));
         let transcript = div()
             .id("agent-messages")
             .track_scroll(&self.agent.scroll)
@@ -4118,9 +4129,9 @@ impl PianoRoll {
             .children(history.active.iter().flat_map(|active| {
                 let messages = &active.transcript.messages;
                 let start = self.agent.transcript_window.start(messages.len());
-                messages[start..]
-                    .iter()
-                    .map(|message| self.render_agent_message(message, &active.info.id, false, cx))
+                messages[start..].iter().map(|message| {
+                    self.render_agent_message(reading.as_ref(), message, &active.info.id, false, cx)
+                })
             }))
             .children(
                 (!self.agent.busy
@@ -4178,27 +4189,58 @@ impl PianoRoll {
                             .p(px(8.))
                             .bg(rgb(palette().surface))
                             .child(agent_approval::approval_arguments(&approval.command))
+                            .when_some(reading.as_ref(), |body, frame| {
+                                frame.readable(body, 1, approval.command.to_string())
+                            })
                     }),
             );
         let approval = self.agent.pending.as_ref().map(|approval| {
             let id = approval.id;
+            let access_id = approval.access_id;
+            let project = self
+                .editor
+                .as_ref()
+                .map(|editor| editor.project().name.as_str())
+                .unwrap_or_default();
+            let details_label = if approval.details {
+                Key::ToolbarHide
+            } else {
+                Key::AgentToolArguments
+            }
+            .get(ui_language());
             let respond = |answer: Answer| {
                 let label = answer.label().get(ui_language());
-                button(label, label)
-                    .bg(rgb(match answer {
+                control(
+                    access,
+                    button(label, label).bg(rgb(match answer {
                         Answer::Deny => palette().danger_soft(),
                         Answer::Always => palette().raised,
                         _ => palette().selected,
-                    }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Ok(editor) = &mut view.editor
+                    })),
+                    access_id
+                        + match answer {
+                            Answer::Once | Answer::Reviewed => 0,
+                            Answer::Always => 1,
+                            Answer::Deny => 2,
+                        },
+                    label.to_owned(),
+                    false,
+                    cx,
+                    move |view, cx| {
+                        if view
+                            .agent
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.access_id == access_id)
+                            && let Ok(editor) = &mut view.editor
                             && let Err(error) = view.agent.decide(id, answer, editor)
                         {
                             view.agent.stop(editor);
                             view.agent.status = Some(error);
                         }
                         cx.notify();
-                    }))
+                    },
+                )
             };
             div()
                 .flex()
@@ -4207,15 +4249,32 @@ impl PianoRoll {
                 .gap(px(6.))
                 .p(px(8.))
                 .bg(rgb(palette().surface))
-                .child(agent_approval::approval_heading(
-                    self.editor
-                        .as_ref()
-                        .map(|editor| editor.project().name.as_str())
-                        .unwrap_or_default(),
-                    &approval.operation,
-                    &approval.command,
-                    |key| key.get(ui_language()),
-                ))
+                .child(
+                    agent_approval::approval_heading(
+                        project,
+                        &approval.operation,
+                        &approval.command,
+                        |key| key.get(ui_language()),
+                    )
+                    .when_some(access, |heading, frame| {
+                        let summary = agent_approval::approval_summary(
+                            &approval.operation,
+                            &approval.command,
+                        )
+                        .map(|key| key.get(ui_language()))
+                        .unwrap_or_default();
+                        frame.readable(
+                            heading,
+                            0,
+                            format!(
+                                "{} · {summary} · {project} · {} · {}",
+                                Key::AgentApprovalTitle.get(ui_language()),
+                                approval.operation.name,
+                                approval.summary
+                            ),
+                        )
+                    }),
+                )
                 .when(!approval.summary.is_empty(), |card| {
                     card.child(agent_approval::approval_description(
                         approval.id,
@@ -4229,25 +4288,28 @@ impl PianoRoll {
                         .flex_wrap()
                         .child(respond(Answer::Once))
                         .child(respond(Answer::Deny))
-                        .child(
-                            button(
-                                "agent-approval-details",
-                                if approval.details {
-                                    Key::ToolbarHide.get(ui_language())
-                                } else {
-                                    Key::AgentToolArguments.get(ui_language())
-                                },
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(approval) = &mut view.agent.pending {
+                        .child(control(
+                            access,
+                            button("agent-approval-details", details_label),
+                            access_id + 3,
+                            details_label.to_owned(),
+                            approval.details,
+                            cx,
+                            move |view, cx| {
+                                if let Some(approval) = view
+                                    .agent
+                                    .pending
+                                    .as_mut()
+                                    .filter(|p| p.access_id == access_id)
+                                {
                                     approval.details = !approval.details;
                                     if approval.details {
                                         view.agent.show_latest();
                                     }
                                 }
                                 cx.notify();
-                            })),
-                        ),
+                            },
+                        )),
                 )
                 .when(
                     approval.details
@@ -4290,15 +4352,21 @@ impl PianoRoll {
                 .flex()
                 .flex_shrink_0()
                 .children((!self.agent.stop_requested).then(|| {
-                    button("agent-stop", Key::AgentStop.get(ui_language())).on_click(cx.listener(
-                        |view, _, _, cx| {
+                    control(
+                        access,
+                        button("agent-stop", Key::AgentStop.get(ui_language())),
+                        Key::AgentStop as usize,
+                        Key::AgentStop.get(ui_language()).to_owned(),
+                        false,
+                        cx,
+                        |view, cx| {
                             if let Ok(editor) = &mut view.editor {
                                 view.agent.stop(editor);
                             }
                             view.watch_agent_if_needed(cx);
                             cx.notify();
                         },
-                    ))
+                    )
                 }))
                 .children(
                     self.agent
