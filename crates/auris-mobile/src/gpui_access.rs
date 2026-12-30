@@ -101,6 +101,7 @@ pub(super) struct Bridge {
     actions: Actions,
     page: Option<Page>,
     scroll: ScrollHandle,
+    list: ScrollHandle,
     token: i64,
     _listener: Task<()>,
     last: Rc<RefCell<String>>,
@@ -127,12 +128,14 @@ impl Bridge {
                         if bridge.token != token || view.settings_page != page {
                             return;
                         }
-                        if matches!(action, -1 | -2) {
-                            let scroll = &bridge.scroll;
+                        if matches!(action, -4..=-1) {
+                            // -1/-2 page the primary surface. -3/-4 always page the inner list.
+                            let list = action <= -3;
+                            let scroll = if list { &bridge.list } else { &bridge.scroll };
                             let mut offset = scroll.offset();
-                            let step = if action == -1 { 0.8 } else { -0.8 };
+                            let step = if matches!(action, -1 | -3) { 0.8 } else { -0.8 };
                             let size = scroll.bounds().size;
-                            if layout == Layout::CompactToolbar {
+                            if !list && layout == Layout::CompactToolbar {
                                 offset.x += size.width * step;
                             } else {
                                 offset.y += size.height * step;
@@ -164,6 +167,7 @@ impl Bridge {
             layout,
             page,
             scroll,
+            list: Default::default(),
             actions: Default::default(),
             _listener: listener,
             last: Default::default(),
@@ -172,6 +176,8 @@ impl Bridge {
 
     pub(super) fn frame(&self) -> Frame {
         Frame {
+            in_list: false,
+            list: self.list.clone(),
             horizontal: self.layout == Layout::CompactToolbar,
             scroll: self.scroll.clone(),
             token: self.token,
@@ -204,7 +210,10 @@ fn send(token: i64, data: &str) -> Result<(), String> {
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Frame {
+    in_list: bool,
+    list: ScrollHandle,
     horizontal: bool,
     actions: Actions,
     visible: Actions,
@@ -221,8 +230,13 @@ const PROGRESS: usize = TEXT_BASE + 1;
 const CHECK: usize = TEXT_BASE + (1 << 24);
 
 impl Frame {
-    pub(crate) fn vertical_scroll(&self) -> Option<&ScrollHandle> {
-        (!self.horizontal).then_some(&self.scroll)
+    /// List controls share the action registry but page independently of navigation.
+    pub(crate) fn list_frame(&self) -> Self {
+        Self {
+            in_list: true,
+            scroll: self.list.clone(),
+            ..self.clone()
+        }
     }
 
     pub(crate) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
@@ -270,6 +284,7 @@ impl Frame {
         selected: bool,
         handler: Option<Handler>,
     ) -> Stateful<Div> {
+        let in_list = self.in_list;
         let visible_actions = self.visible.clone();
         let nodes = self.nodes.clone();
         button.relative().child(
@@ -295,7 +310,8 @@ impl Frame {
                         physical(visible.size.height),
                         selected,
                         id >= TEXT_BASE,
-                        id == MESSAGE || id == CHECK
+                        id == MESSAGE || id == CHECK,
+                        in_list
                     ]));
                 },
             )
@@ -310,6 +326,7 @@ impl Frame {
         let visible = self.visible.clone();
         let scroll = self.scroll.clone();
         let horizontal = self.horizontal;
+        let list = self.list.clone();
         let token = self.token;
         let last = self.last.clone();
         let nodes = self.nodes.clone();
@@ -324,10 +341,13 @@ impl Frame {
                 } else {
                     (-offset.y, limit.y)
                 };
+                let list_y = -list.offset().y;
                 let data = serde_json::json!([
                     position > px(1.),
                     position + px(1.) < end,
-                    *nodes.borrow()
+                    *nodes.borrow(),
+                    list_y > px(1.),
+                    list_y + px(1.) < list.max_offset().y
                 ])
                 .to_string();
                 if *last.borrow() != data {

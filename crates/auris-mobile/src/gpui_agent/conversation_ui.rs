@@ -531,6 +531,8 @@ impl PianoRoll {
     }
 
     pub(super) fn conversation_results(&self, access: Option<&Frame>, cx: &Context<Self>) -> Div {
+        let list_frame = access.map(Frame::list_frame);
+        let access = list_frame.as_ref();
         let history = &self.agent.history;
         let search = super::agent_transcript::ConversationFilter::new(
             &history.search,
@@ -551,9 +553,7 @@ impl PianoRoll {
             .child(
                 div()
                     .id("agent-conversation-list")
-                    .when_some(access.and_then(Frame::vertical_scroll), |list, scroll| {
-                        list.track_scroll(scroll)
-                    })
+                    .when_some(access, |list, frame| list.track_scroll(&frame.scroll))
                     .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()

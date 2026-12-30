@@ -1982,7 +1982,6 @@ public final class SketchActivity extends NativeActivity {
     private static native void activateAccessibleControl(long token, int action);
     private long accessTokenForScreen;
     private FrameLayout accessLayer;
-    private boolean canScrollUp, canScrollDown;
 
     // GPUI handles ordinary touches. These transparent peers supply Android's
     // accessibility tree with the clipped bounds and labels of the same controls.
@@ -1991,6 +1990,7 @@ public final class SketchActivity extends NativeActivity {
         final int action;
 
         final boolean textOnly;
+        boolean inList, canScrollUp, canScrollDown;
 
         AccessiblePeer(long token, int action, boolean textOnly, boolean live) {
             super(SketchActivity.this);
@@ -2024,11 +2024,11 @@ public final class SketchActivity extends NativeActivity {
         @Override public boolean performAccessibilityAction(int id, Bundle args) {
             if (accessTokenForScreen != token || accessLayer == null || !isShown()) return false;
             if (canScrollUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
-                activateAccessibleControl(token, -1);
+                activateAccessibleControl(token, inList ? -3 : -1);
                 return true;
             }
             if (canScrollDown && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
-                activateAccessibleControl(token, -2);
+                activateAccessibleControl(token, inList ? -4 : -2);
                 return true;
             }
             return super.performAccessibilityAction(id, args);
@@ -2046,8 +2046,6 @@ public final class SketchActivity extends NativeActivity {
             if (data.isEmpty()) return;
             try {
                 org.json.JSONArray frame = new org.json.JSONArray(data);
-                canScrollUp = frame.getBoolean(0);
-                canScrollDown = frame.getBoolean(1);
                 org.json.JSONArray nodes = frame.getJSONArray(2);
                 if (accessLayer == null) {
                     accessLayer = new FrameLayout(this) {
@@ -2073,9 +2071,15 @@ public final class SketchActivity extends NativeActivity {
                     accessLayer.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                     addContentView(accessLayer, new FrameLayout.LayoutParams(-1, -1));
                 }
-                for (int i = 0; i < accessLayer.getChildCount(); i++) {
-                    android.view.View child = accessLayer.getChildAt(i);
-                    child.setTag(Boolean.FALSE);
+                // Remove offscreen peers first so newly revealed rows can be inserted
+                // in paint order without detaching the row that still has focus.
+                android.util.SparseBooleanArray visible = new android.util.SparseBooleanArray();
+                for (int i = 0; i < nodes.length(); i++) {
+                    visible.put(nodes.getJSONArray(i).getInt(0), true);
+                }
+                for (int i = accessLayer.getChildCount() - 1; i >= 0; i--) {
+                    AccessiblePeer peer = (AccessiblePeer) accessLayer.getChildAt(i);
+                    if (!visible.get(peer.action)) accessLayer.removeViewAt(i);
                 }
                 for (int i = 0; i < nodes.length(); i++) {
                     org.json.JSONArray node = nodes.getJSONArray(i);
@@ -2087,9 +2091,16 @@ public final class SketchActivity extends NativeActivity {
                     }
                     if (peer == null) {
                         peer = new AccessiblePeer(token, action, node.getBoolean(7), node.getBoolean(8));
-                        accessLayer.addView(peer);
+                        accessLayer.addView(peer, Math.min(i, accessLayer.getChildCount()));
                     }
-                    peer.setTag(Boolean.TRUE);
+                    peer.inList = node.getBoolean(9);
+                    boolean up = frame.getBoolean(peer.inList ? 3 : 0);
+                    boolean down = frame.getBoolean(peer.inList ? 4 : 1);
+                    if (peer.canScrollUp != up || peer.canScrollDown != down) {
+                        peer.canScrollUp = up;
+                        peer.canScrollDown = down;
+                        peer.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+                    }
                     String label = node.getString(1);
                     if (!android.text.TextUtils.equals(label, peer.getContentDescription())) {
                         peer.setContentDescription(label);
@@ -2100,9 +2111,6 @@ public final class SketchActivity extends NativeActivity {
                     bounds.leftMargin = node.getInt(2);
                     bounds.topMargin = node.getInt(3);
                     peer.setLayoutParams(bounds);
-                }
-                for (int i = accessLayer.getChildCount() - 1; i >= 0; i--) {
-                    if (accessLayer.getChildAt(i).getTag() == Boolean.FALSE) accessLayer.removeViewAt(i);
                 }
             } catch (org.json.JSONException invalid) {
                 Log.w("Auris", "Invalid accessibility tree");
