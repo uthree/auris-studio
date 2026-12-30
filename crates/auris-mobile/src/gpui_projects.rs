@@ -13,7 +13,21 @@ use crate::{
 
 use super::audio_export_ui::AudioExportTarget;
 use super::recovery::RecoveryDialog;
-use super::{Panel, PianoRoll, button};
+use super::{Navigation, Panel, PianoRoll, button};
+
+fn project_action(
+    nav: &Navigation,
+    id: &'static str,
+    key: Key,
+    cx: &Context<PianoRoll>,
+    run: impl Fn(&mut PianoRoll, &mut Context<PianoRoll>) + 'static,
+) -> crate::gpui::Stateful<Div> {
+    let label = key.get(ui_language());
+    let control = button(id, label).when(key == Key::MobileDeleteProject, |b| {
+        b.bg(rgb(palette().danger_soft()))
+    });
+    nav.bind(control, key as usize, label, false, cx, run)
+}
 
 #[derive(Default)]
 pub(super) struct ProjectBrowser {
@@ -285,8 +299,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn render_recent(&self, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
-        let lang = ui_language();
+    fn render_recent(&self, nav: &Navigation, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
         let list = div()
             .id("recent-list")
             .track_scroll(&self.project_browser.recent_scroll)
@@ -297,7 +310,7 @@ impl PianoRoll {
             .overflow_y_scroll()
             .gap(px(6.))
             .when(entries.is_empty(), |list| {
-                list.child(Key::ChooseRecentEmpty.get(lang))
+                list.child(nav.frame.status(Key::ChooseRecentEmpty))
             })
             .children(entries.iter().enumerate().map(|(index, entry)| {
                 let id = entry.id().to_owned();
@@ -310,18 +323,24 @@ impl PianoRoll {
                 } else {
                     entry.name().to_owned()
                 };
-                button(format!("recent-{id}"), label)
-                    .border_2()
-                    .border_color(crate::gpui::rgba(
-                        if self.project_browser.recent_index == index {
-                            (palette().accent << 8) | 0xff
-                        } else {
-                            0
-                        },
-                    ))
-                    .flex_none()
-                    .min_h(px(44.))
-                    .on_click(cx.listener(move |view, _, _, cx| view.open_library_entry(&id, cx)))
+                nav.bind(
+                    button(format!("recent-{id}"), label.clone())
+                        .border_2()
+                        .border_color(crate::gpui::rgba(
+                            if self.project_browser.recent_index == index {
+                                (palette().accent << 8) | 0xff
+                            } else {
+                                0
+                            },
+                        ))
+                        .flex_none()
+                        .min_h(px(44.)),
+                    (1 << 26) + index,
+                    &label,
+                    self.project_browser.recent_index == index,
+                    cx,
+                    move |view, cx| view.open_library_entry(&id, cx),
+                )
             }));
         div()
             .track_focus(&self.roll_focus)
@@ -337,31 +356,41 @@ impl PianoRoll {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
-                    .child(
-                        button("recent-back", Key::WorkshopBack.get(lang))
-                            .on_click(cx.listener(|view, _, _, cx| view.leave_recent(cx))),
-                    )
-                    .child(Key::ChooseRecent.get(lang)),
+                    .child(project_action(
+                        nav,
+                        "recent-back",
+                        Key::WorkshopBack,
+                        cx,
+                        |view, cx| view.leave_recent(cx),
+                    ))
+                    .child(nav.frame.status(Key::ChooseRecent)),
             )
             .child(list)
             .when(!entries.is_empty(), |panel| {
-                panel.child(
-                    button("forget-recent", Key::MenuForgetRecent.get(lang)).on_click(cx.listener(
-                        |view, _, _, cx| {
-                            view.report_project_operation(cx, |view, _| {
-                                view.project_library()?.forget_recent()?;
-                                view.project_browser.recent = Some(Vec::new());
-                                Ok(())
-                            });
-                        },
-                    )),
-                )
+                panel.child(project_action(
+                    nav,
+                    "forget-recent",
+                    Key::MenuForgetRecent,
+                    cx,
+                    |view, cx| {
+                        view.report_project_operation(cx, |view, _| {
+                            view.project_library()?.forget_recent()?;
+                            view.project_browser.recent = Some(Vec::new());
+                            Ok(())
+                        });
+                    },
+                ))
             })
     }
 
-    pub(super) fn render_projects(&self, wide: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn render_projects(&mut self, wide: bool, cx: &Context<Self>) -> Div {
         if let Some(entries) = &self.project_browser.recent {
-            return self.render_recent(entries, cx);
+            let nav = Navigation {
+                frame: self
+                    .accessibility
+                    .recent(self.project_browser.recent_scroll.clone(), cx),
+            };
+            return nav.finish(self.render_recent(&nav, entries, cx));
         }
         if let Some(about) = &self.project_browser.about {
             return self.render_about(about, cx);
@@ -372,46 +401,68 @@ impl PianoRoll {
         if let Some(folder) = &self.project_browser.workspace {
             return self.workspace_panel(folder, cx);
         }
+        let nav = &Navigation {
+            frame: self
+                .accessibility
+                .projects(wide, self.project_browser.deleted, cx),
+        };
+        let rows = &Navigation {
+            frame: if wide {
+                nav.frame.list_frame()
+            } else {
+                nav.frame.clone()
+            },
+        };
         let open = self.editor.as_ref().ok();
         let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
         if self.startup_open || open.is_some() {
-            heading = heading.child(
-                button(
-                    "project-back",
-                    auris_i18n::Key::WorkshopBack.get(ui_language()),
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.close_projects(cx))),
-            );
+            heading = heading.child(project_action(
+                nav,
+                "project-back",
+                Key::WorkshopBack,
+                cx,
+                |view, cx| view.close_projects(cx),
+            ));
         }
         let mut actions = div().flex().gap(px(6.)).flex_wrap().items_center();
         if open.is_some() {
-            actions = actions.child(
-                button("project-workspace", Key::MobileWorkspace.get(ui_language()))
-                    .on_click(cx.listener(|v, _, _, cx| v.open_workspace(String::new(), cx))),
-            );
-            actions = actions.child(button("project-history", Panel::History.label()).on_click(
-                cx.listener(|view, _, _, cx| {
+            actions = actions.child(project_action(
+                nav,
+                "project-workspace",
+                Key::MobileWorkspace,
+                cx,
+                |v, cx| v.open_workspace(String::new(), cx),
+            ));
+            actions = actions.child(nav.bind(
+                button("project-history", Panel::History.label()),
+                1 << 24,
+                Panel::History.label(),
+                false,
+                cx,
+                |view, cx| {
                     view.close_projects(cx);
                     view.show_panel(Panel::History, cx);
-                }),
+                },
             ));
         }
         let deleted = self.project_browser.deleted;
-        let page = button(
+        let page = project_action(
+            nav,
             "project-page",
             if deleted {
-                auris_i18n::Key::MobileProjects.get(ui_language())
+                Key::MobileProjects
             } else {
-                auris_i18n::Key::MobileRecentlyDeleted.get(ui_language())
+                Key::MobileRecentlyDeleted
             },
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.project_browser.deleted = !view.project_browser.deleted;
-            view.project_browser.selected = None;
-            view.project_browser.confirm_delete = false;
-            view.message = None;
-            cx.notify();
-        }));
+            cx,
+            |view, cx| {
+                view.project_browser.deleted = !view.project_browser.deleted;
+                view.project_browser.selected = None;
+                view.project_browser.confirm_delete = false;
+                view.message = None;
+                cx.notify();
+            },
+        );
         let heading = heading
             .flex_shrink_0()
             .child(div().flex_1().child(if deleted {
@@ -422,16 +473,22 @@ impl PianoRoll {
         let content = div().flex().flex_col().flex_shrink_0().gap(px(8.)).child(
             actions
                 .when(!deleted, |header| {
-                    header.child(
-                        button("project-recent", Key::CmdOpenRecent.get(ui_language()))
-                            .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
-                    )
+                    header.child(project_action(
+                        nav,
+                        "project-recent",
+                        Key::CmdOpenRecent,
+                        cx,
+                        |view, cx| view.show_recent(cx),
+                    ))
                 })
                 .child(page)
-                .child(
-                    button("project-about", Key::CmdAbout.get(ui_language()))
-                        .on_click(cx.listener(|view, _, _, cx| view.show_about(cx))),
-                ),
+                .child(project_action(
+                    nav,
+                    "project-about",
+                    Key::CmdAbout,
+                    cx,
+                    |view, cx| view.show_about(cx),
+                )),
         );
         let content = content.when(!deleted, |content| {
             content
@@ -440,48 +497,48 @@ impl PianoRoll {
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
-                        .child(
-                            button(
-                                "project-new",
-                                auris_i18n::Key::CmdNewProject.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| view.new_empty_project(cx))),
-                        )
-                        .child(
-                            button(
-                                "project-import",
-                                auris_i18n::Key::MobileImportFolder.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                        .child(project_action(
+                            nav,
+                            "project-new",
+                            Key::CmdNewProject,
+                            cx,
+                            |view, cx| view.new_empty_project(cx),
+                        ))
+                        .child(project_action(
+                            nav,
+                            "project-import",
+                            Key::MobileImportFolder,
+                            cx,
+                            |view, cx| {
                                 view.report_project_operation(cx, |view, cx| {
                                     view.start_folder_transfer(tempfile::tempdir()?, None, cx)
                                 })
-                            })),
-                        )
+                            },
+                        ))
                         .children(open.map(|_| {
-                            button(
+                            project_action(
+                                nav,
                                 "project-export",
-                                auris_i18n::Key::MobileExportFolder.get(ui_language()),
+                                Key::MobileExportFolder,
+                                cx,
+                                |view, cx| view.review_project_copy(ProjectDestination::Folder, cx),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.review_project_copy(ProjectDestination::Folder, cx)
-                            }))
                         }))
-                        .child(
-                            button(
-                                "import-midi",
-                                auris_i18n::Key::MobileImportMidi.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.import_media(super::media::ImportMedia::Midi, cx)
-                            })),
-                        )
+                        .child(project_action(
+                            nav,
+                            "import-midi",
+                            Key::MobileImportMidi,
+                            cx,
+                            |view, cx| view.import_media(super::media::ImportMedia::Midi, cx),
+                        ))
                         .children(open.map(|_| {
-                            button(
+                            project_action(
+                                nav,
                                 "export-midi",
-                                auris_i18n::Key::MobileExportMidi.get(ui_language()),
+                                Key::MobileExportMidi,
+                                cx,
+                                |view, cx| view.export_midi(cx),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
                         }))
                         .children(open.map(|editor| {
                             let suggested = if editor.needs_save_as() {
@@ -489,15 +546,15 @@ impl PianoRoll {
                             } else {
                                 copy_name(editor.document())
                             };
-                            button(
+                            project_action(
+                                nav,
                                 "project-save-as",
-                                auris_i18n::Key::MenuSaveAsItem.get(ui_language()),
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
+                                Key::MenuSaveAsItem,
+                                cx,
+                                move |view, cx| {
                                     view.ask_project_name(NameAction::SaveAs, &suggested, cx)
                                 },
-                            ))
+                            )
                         })),
                 )
                 .child(
@@ -505,113 +562,121 @@ impl PianoRoll {
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
-                        .child(
-                            button(
-                                "open-project-file",
-                                auris_i18n::Key::MobileOpenFile.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| view.open_project_file(cx))),
-                        )
+                        .child(project_action(
+                            nav,
+                            "open-project-file",
+                            Key::MobileOpenFile,
+                            cx,
+                            |view, cx| view.open_project_file(cx),
+                        ))
                         .when(open.is_some_and(|editor| !editor.needs_save_as()), |row| {
-                            row.child(
-                                button(
-                                    "project-collect-assets",
-                                    Key::MenuCollectAssetsItem.get(ui_language()),
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        view.report_project_operation(cx, |view, cx| {
-                                            view.start_collect_assets(cx)
-                                        });
-                                    },
-                                )),
-                            )
+                            row.child(project_action(
+                                nav,
+                                "project-collect-assets",
+                                Key::MenuCollectAssetsItem,
+                                cx,
+                                |view, cx| {
+                                    view.report_project_operation(cx, |view, cx| {
+                                        view.start_collect_assets(cx)
+                                    });
+                                },
+                            ))
                         })
                         .children(
                             open.map(|_| {
                                 [
-                                    button(
+                                    project_action(
+                                        nav,
                                         "export-project-zip",
-                                        auris_i18n::Key::MobileExportZip.get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        Key::MobileExportZip,
+                                        cx,
+                                        |view, cx| {
                                             view.review_project_copy(
                                                 ProjectDestination::SaveZip,
                                                 cx,
                                             )
                                         },
-                                    )),
-                                    button(
+                                    ),
+                                    project_action(
+                                        nav,
                                         "share-project",
-                                        auris_i18n::Key::MobileShareProject.get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        Key::MobileShareProject,
+                                        cx,
+                                        |view, cx| {
                                             view.review_project_copy(
                                                 ProjectDestination::ShareZip,
                                                 cx,
                                             )
                                         },
-                                    )),
-                                    button("export-audio", Key::CmdExportWav.get(ui_language()))
-                                        .on_click(cx.listener(|view, _, _, cx| {
+                                    ),
+                                    project_action(
+                                        nav,
+                                        "export-audio",
+                                        Key::CmdExportWav,
+                                        cx,
+                                        |view, cx| {
                                             view.show_audio_export(
                                                 AudioExportTarget::Mix,
                                                 false,
                                                 cx,
                                             )
-                                        })),
-                                    button("share-audio", Key::ShareAudio.get(ui_language()))
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.show_audio_export(AudioExportTarget::Mix, true, cx)
-                                        })),
-                                    button(
-                                        "export-note-roll",
-                                        Key::CmdExportVideo.get(ui_language()),
-                                    )
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.show_video_export(cx)),
+                                        },
                                     ),
-                                    button(
+                                    project_action(
+                                        nav,
+                                        "share-audio",
+                                        Key::ShareAudio,
+                                        cx,
+                                        |view, cx| {
+                                            view.show_audio_export(AudioExportTarget::Mix, true, cx)
+                                        },
+                                    ),
+                                    project_action(
+                                        nav,
+                                        "export-note-roll",
+                                        Key::CmdExportVideo,
+                                        cx,
+                                        |view, cx| view.show_video_export(cx),
+                                    ),
+                                    project_action(
+                                        nav,
                                         "export-cycle",
-                                        AudioExportTarget::Cycle.command().get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        AudioExportTarget::Cycle.command(),
+                                        cx,
+                                        |view, cx| {
                                             view.show_audio_export(
                                                 AudioExportTarget::Cycle,
                                                 false,
                                                 cx,
                                             )
                                         },
-                                    )),
-                                    button(
+                                    ),
+                                    project_action(
+                                        nav,
                                         "export-stems",
-                                        AudioExportTarget::Stems.command().get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        AudioExportTarget::Stems.command(),
+                                        cx,
+                                        |view, cx| {
                                             view.show_audio_export(
                                                 AudioExportTarget::Stems,
                                                 false,
                                                 cx,
                                             )
                                         },
-                                    )),
-                                    button(
+                                    ),
+                                    project_action(
+                                        nav,
                                         "export-sections",
-                                        AudioExportTarget::Sections.command().get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        AudioExportTarget::Sections.command(),
+                                        cx,
+                                        |view, cx| {
                                             view.show_audio_export(
                                                 AudioExportTarget::Sections,
                                                 false,
                                                 cx,
                                             );
                                         },
-                                    )),
+                                    ),
                                 ]
                             })
                             .into_iter()
@@ -630,28 +695,30 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .when(self.recovery.available(), |actions| {
-                        actions.child(
-                            button("project-recovery", Key::Recover.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.recovery.dialog = RecoveryDialog::Snapshot;
-                                    view.message = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        actions.child(project_action(
+                            nav,
+                            "project-recovery",
+                            Key::Recover,
+                            cx,
+                            |view, cx| {
+                                view.recovery.dialog = RecoveryDialog::Snapshot;
+                                view.message = None;
+                                cx.notify();
+                            },
+                        ))
                     })
                     .when(unsaved, |actions| {
-                        actions.child(
-                            button(
-                                "project-discard-unsaved",
-                                Key::DiscardUnsavedProject.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                        actions.child(project_action(
+                            nav,
+                            "project-discard-unsaved",
+                            Key::DiscardUnsavedProject,
+                            cx,
+                            |view, cx| {
                                 view.recovery.dialog = RecoveryDialog::DiscardCurrent;
                                 view.message = None;
                                 cx.notify();
-                            })),
-                        )
+                            },
+                        ))
                     }),
             )
         });
@@ -670,26 +737,47 @@ impl PianoRoll {
                     .overflow_y_scroll()
             };
             let body = if wide {
-                body.child(scroll("project-actions").child(content))
-                    .child(scroll("project-list").child(list))
+                body.child(
+                    scroll("project-actions")
+                        .track_scroll(&nav.frame.scroll)
+                        .child(content),
+                )
+                .child(
+                    scroll("project-list")
+                        .track_scroll(&rows.frame.scroll)
+                        .child(list),
+                )
             } else {
-                body.child(scroll("project-browser").child(content).child(list))
+                body.child(
+                    scroll("project-browser")
+                        .track_scroll(&nav.frame.scroll)
+                        .child(content)
+                        .child(list),
+                )
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .gap(px(8.))
-                .child(heading)
-                .child(body)
+            nav.finish(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(8.))
+                    .child(heading)
+                    .child(body),
+            )
         };
         let Some(library) = &self.projects else {
             return layout(div());
         };
         let entries = match library.entries(deleted) {
             Ok(entries) => entries,
-            Err(error) => return layout(div().child(error.to_string())),
+            Err(error) => {
+                return layout(rows.frame.readable(
+                    div().child(error.to_string()),
+                    0,
+                    error.to_string(),
+                ));
+            }
         };
         let list = div().flex().flex_col().flex_shrink_0().gap(px(6.));
         let list = list.when_some(
@@ -711,8 +799,11 @@ impl PianoRoll {
                                 .bg(rgb(palette().warning_soft()))
                                 .text_color(rgb(palette().warning))
                         })
-                        .child(Key::MissingAudioTitle.get(ui_language()))
-                        .children(lines.into_iter().map(|line| div().child(line))),
+                        .child(rows.frame.status(Key::MissingAudioTitle))
+                        .children(lines.into_iter().enumerate().map(|(i, line)| {
+                            rows.frame
+                                .readable(div().child(line.clone()), i + 1, line.to_string())
+                        })),
                 )
             },
         );
@@ -727,34 +818,53 @@ impl PianoRoll {
                         "{} #{id} · {title}",
                         Key::MobileInputSong.get(ui_language())
                     ))
-                    .child(
+                    .child(rows.bind(
                         button(
                             ("detach-song", id as usize),
                             Key::MobileInputDetach.get(ui_language()),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        ),
+                        (1 << 25) + id as usize,
+                        &format!("{} · {title}", Key::MobileInputDetach.get(ui_language())),
+                        false,
+                        cx,
+                        move |view, cx| {
                             if let Ok(editor) = &mut view.editor {
                                 editor.detach_input(id);
                                 view.message = None;
                                 cx.notify();
                             }
-                        })),
-                    )
+                        },
+                    ))
             }))
         });
         if entries.is_empty() {
-            return layout(list.child(if deleted {
-                auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
+            return layout(list.child(rows.frame.status(if deleted {
+                auris_i18n::Key::MobileNoDeletedProjects
             } else {
-                auris_i18n::Key::MobileNoProjects.get(ui_language())
-            }));
+                auris_i18n::Key::MobileNoProjects
+            })));
         }
-        layout(list.children(entries.iter().map(|entry| {
-            self.project_row(entry, open.is_some_and(|editor| entry.is_open(editor)), cx)
-        })))
+        layout(
+            list.children(entries.iter().enumerate().map(|(index, entry)| {
+                self.project_row(
+                    rows,
+                    index,
+                    entry,
+                    open.is_some_and(|editor| entry.is_open(editor)),
+                    cx,
+                )
+            })),
+        )
     }
 
-    fn project_row(&self, entry: &ProjectEntry, open: bool, cx: &Context<Self>) -> Div {
+    fn project_row(
+        &self,
+        nav: &Navigation,
+        index: usize,
+        entry: &ProjectEntry,
+        open: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let id = entry.id();
         let selected = self.project_browser.selected.as_deref() == Some(id);
         let name = entry.name();
@@ -764,21 +874,29 @@ impl PianoRoll {
             name.to_owned()
         };
         let selected_id = id.to_owned();
-        let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
-            button(format!("project-{id}"), label)
-                .bg(rgb(if selected {
+        let row = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(nav.bind(
+                button(format!("project-{id}"), label.clone()).bg(rgb(if selected {
                     palette().selected
                 } else {
                     palette().raised
-                }))
-                .on_click(cx.listener(move |view, _, _, cx| {
+                })),
+                (1 << 26) + index,
+                &label,
+                selected,
+                cx,
+                move |view, cx| {
                     view.project_browser.confirm_input = None;
                     view.project_browser.selected = Some(selected_id.clone());
                     view.project_browser.confirm_delete = false;
                     view.message = None;
                     cx.notify();
-                })),
-        );
+                },
+            ));
         if !selected {
             return row;
         }
@@ -786,47 +904,47 @@ impl PianoRoll {
         if self.project_browser.deleted {
             let id = id.to_owned();
             let name = name.to_owned();
-            return row.child(actions.child(
-                button("project-restore", Key::HistoryRestore.get(ui_language())).on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        view.try_project_name(NameAction::Restore(id.clone()), &name, cx);
-                    }),
-                ),
-            ));
+            return row.child(actions.child(project_action(
+                nav,
+                "project-restore",
+                Key::HistoryRestore,
+                cx,
+                move |view, cx| {
+                    view.try_project_name(NameAction::Restore(id.clone()), &name, cx);
+                },
+            )));
         }
         if self.project_browser.confirm_delete {
             let id = id.to_owned();
             return row
-                .child(auris_i18n::messages::mobile_confirm_project_removal(
-                    ui_language(),
-                    name,
-                ))
+                .child({
+                    let warning =
+                        auris_i18n::messages::mobile_confirm_project_removal(ui_language(), name);
+                    nav.frame.readable(div().child(warning.clone()), 0, warning)
+                })
                 .child(
                     actions
-                        .child(
-                            button(
-                                "project-cancel-delete",
-                                auris_i18n::Key::Cancel.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                        .child(project_action(
+                            nav,
+                            "project-cancel-delete",
+                            Key::Cancel,
+                            cx,
+                            |view, cx| {
                                 view.project_browser.confirm_delete = false;
                                 cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "project-confirm-delete",
-                                auris_i18n::Key::MobileDeleteProject.get(ui_language()),
-                            )
-                            .bg(rgb(palette().danger_soft()))
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.report_project_operation(cx, |view, _| {
-                                        view.delete_project(&id, open)
-                                    });
-                                },
-                            )),
-                        ),
+                            },
+                        ))
+                        .child(project_action(
+                            nav,
+                            "project-confirm-delete",
+                            Key::MobileDeleteProject,
+                            cx,
+                            move |view, cx| {
+                                view.report_project_operation(cx, |view, _| {
+                                    view.delete_project(&id, open)
+                                });
+                            },
+                        )),
                 );
         }
         let attached = self
@@ -836,75 +954,84 @@ impl PianoRoll {
         let actions = if !open && !attached && !self.agent.busy && self.editor.is_ok() {
             if self.project_browser.confirm_input.as_deref() == Some(id) {
                 let selected = entry.clone();
-                return row.child(Key::MobileInputWarning.get(ui_language())).child(
+                return row.child(nav.frame.status(Key::MobileInputWarning)).child(
                     actions
-                        .child(
-                            button("input-cancel", Key::Cancel.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.project_browser.confirm_input = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            button("input-confirm", Key::AgentRuleAllow.get(ui_language()))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.report_project_operation(cx, |view, cx| {
-                                        view.start_input_song(selected.clone(), cx)
-                                    });
-                                })),
-                        ),
+                        .child(project_action(
+                            nav,
+                            "input-cancel",
+                            Key::Cancel,
+                            cx,
+                            |view, cx| {
+                                view.project_browser.confirm_input = None;
+                                cx.notify();
+                            },
+                        ))
+                        .child(project_action(
+                            nav,
+                            "input-confirm",
+                            Key::AgentRuleAllow,
+                            cx,
+                            move |view, cx| {
+                                view.report_project_operation(cx, |view, cx| {
+                                    view.start_input_song(selected.clone(), cx)
+                                });
+                            },
+                        )),
                 );
             }
             let id = id.to_owned();
-            actions.child(
-                button("input-song", Key::MobileInputAdd.get(ui_language())).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.project_browser.confirm_input = Some(id.clone());
-                        cx.notify();
-                    },
-                )),
-            )
+            actions.child(project_action(
+                nav,
+                "input-song",
+                Key::MobileInputAdd,
+                cx,
+                move |view, cx| {
+                    view.project_browser.confirm_input = Some(id.clone());
+                    cx.notify();
+                },
+            ))
         } else {
             actions
         };
         let open_id = id.to_owned();
         let rename_id = id.to_owned();
         let name = name.to_owned();
-        let actions = actions.child(
-            button(
-                "project-open",
-                auris_i18n::Key::ChooseOpen.get(ui_language()),
-            )
-            .on_click(cx.listener(move |view, _, _, cx| {
+        let actions = actions.child(project_action(
+            nav,
+            "project-open",
+            Key::ChooseOpen,
+            cx,
+            move |view, cx| {
                 view.open_library_entry(&open_id, cx);
-            })),
-        );
+            },
+        ));
         if attached {
             // Keep the source folder stable while the agent can request new excerpts.
             return row
                 .child(actions)
-                .child(Key::MobileInputInUse.get(ui_language()));
+                .child(nav.frame.status(Key::MobileInputInUse));
         }
         row.child(
             actions
-                .child(
-                    button("project-rename", auris_i18n::Key::Rename.get(ui_language())).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.ask_project_name(NameAction::Rename(rename_id.clone()), &name, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    button(
-                        "project-delete",
-                        auris_i18n::Key::MenuDelete.get(ui_language()),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
+                .child(project_action(
+                    nav,
+                    "project-rename",
+                    Key::Rename,
+                    cx,
+                    move |view, cx| {
+                        view.ask_project_name(NameAction::Rename(rename_id.clone()), &name, cx);
+                    },
+                ))
+                .child(project_action(
+                    nav,
+                    "project-delete",
+                    Key::MenuDelete,
+                    cx,
+                    |view, cx| {
                         view.project_browser.confirm_delete = true;
                         cx.notify();
-                    })),
-                ),
+                    },
+                )),
         )
     }
 

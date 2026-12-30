@@ -58,6 +58,8 @@ pub(super) struct State {
 enum Layout {
     Vertical,
     Recovery(Option<super::recovery::RecoveryDialog>),
+    Projects { wide: bool, deleted: bool },
+    Recent,
     WrappedToolbar,
     CompactToolbar,
 }
@@ -79,6 +81,19 @@ impl State {
         cx: &Context<PianoRoll>,
     ) -> Frame {
         self.surface(None, Default::default(), Layout::Recovery(dialog), cx)
+    }
+
+    pub(super) fn projects(&mut self, wide: bool, deleted: bool, cx: &Context<PianoRoll>) -> Frame {
+        self.surface(
+            None,
+            Default::default(),
+            Layout::Projects { wide, deleted },
+            cx,
+        )
+    }
+
+    pub(super) fn recent(&mut self, scroll: ScrollHandle, cx: &Context<PianoRoll>) -> Frame {
+        self.surface(None, scroll, Layout::Recent, cx)
     }
 
     pub(super) fn editor(&mut self, compact: bool, cx: &Context<PianoRoll>) -> Frame {
