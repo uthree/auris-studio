@@ -1540,14 +1540,19 @@ impl PianoRoll {
             return panel.child(self.render_settings(page, cx));
         }
         #[cfg(target_os = "android")]
-        if (self.panel == Panel::Agent || self.workshop.open)
-            && let Some(results) = self.live_search_results(None, cx)
-        {
-            return panel.child(results);
+        if (self.panel == Panel::Agent || self.workshop.open) && self.searching_agent_panel() {
+            let frame = self.accessibility.editor(false, cx);
+            if let Some(results) = self.live_search_results(Some(&frame), cx) {
+                return panel.relative().child(results).child(frame.publish());
+            }
         }
         #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {
-            return panel.child(self.render_workshop(layout, cx));
+            let frame = self.accessibility.editor(false, cx);
+            return panel
+                .relative()
+                .child(self.render_workshop(&frame, layout, cx))
+                .child(frame.publish());
         }
         #[cfg(target_os = "android")]
         if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
@@ -1851,14 +1856,16 @@ impl PianoRoll {
                 .child(tabs)
         };
         #[cfg(target_os = "android")]
-        let panel = panel.relative().child(nav.frame.publish());
-        #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
-            if self.workshop.open {
-                return panel.child(self.render_workshop(layout, cx));
-            }
-            return panel.child(self.render_agent(layout, cx));
+            let panel = if self.workshop.open {
+                panel.child(self.render_workshop(&nav.frame, layout, cx))
+            } else {
+                panel.child(self.render_agent(Some(&nav.frame), layout, cx))
+            };
+            return panel.relative().child(nav.frame.publish());
         }
+        #[cfg(target_os = "android")]
+        let panel = panel.relative().child(nav.frame.publish());
         #[cfg(target_os = "android")]
         if self.panel == Panel::Analysis {
             return panel.child(self.render_music_analysis(cx));

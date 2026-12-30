@@ -3879,6 +3879,14 @@ impl PianoRoll {
         rows
     }
 
+    pub(super) fn searching_agent_panel(&self) -> bool {
+        match self.agent.input.as_ref().map(|(input, _)| input) {
+            Some(Input::Search) => self.agent.history.browser,
+            Some(Input::ModelSearch) => self.agent.models.is_some(),
+            _ => false,
+        }
+    }
+
     /// The native search field owns focus above the keyboard. Give its live
     /// matches the rest of the pane, including space normally used by the tabs.
     pub(super) fn live_search_results(
@@ -3889,7 +3897,7 @@ impl PianoRoll {
         let (input, _) = self.agent.input.as_ref()?;
         let results = match input {
             Input::Search if self.agent.history.browser => {
-                self.conversation_results(cx).into_any_element()
+                self.conversation_results(access, cx).into_any_element()
             }
             Input::ModelSearch => self
                 .model_results(access, self.agent.models.as_ref()?, cx)
@@ -3910,6 +3918,7 @@ impl PianoRoll {
 
     pub(super) fn render_agent(
         &self,
+        access: Option<&Frame>,
         layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3920,7 +3929,7 @@ impl PianoRoll {
         if let Some(d) = &self.agent.midi {
             return self.melody_editor(d, cx);
         }
-        let header = self.render_conversation_header(cx);
+        let header = self.render_conversation_header(access, cx);
         let frame = div()
             .flex()
             .flex_col()
@@ -3929,14 +3938,14 @@ impl PianoRoll {
             .gap(px(8.))
             .child(header);
         if self.agent.history.browser {
-            return frame.child(self.render_conversation_browser(cx));
+            return frame.child(self.render_conversation_browser(access, cx));
         }
         if let Some(preview) = &self.agent.history.preview {
             return frame
-                .child(self.render_conversation_preview(preview, cx))
+                .child(self.render_conversation_preview(access, preview, cx))
                 .children(self.render_agent_file_preview(cx));
         }
-        if let Some(actions) = self.conversation_actions(cx) {
+        if let Some(actions) = self.conversation_actions(access, cx) {
             return frame.child(
                 div()
                     .id("active-conversation-actions")

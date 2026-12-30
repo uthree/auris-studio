@@ -221,6 +221,10 @@ const PROGRESS: usize = TEXT_BASE + 1;
 const CHECK: usize = TEXT_BASE + (1 << 24);
 
 impl Frame {
+    pub(crate) fn vertical_scroll(&self) -> Option<&ScrollHandle> {
+        (!self.horizontal).then_some(&self.scroll)
+    }
+
     pub(crate) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
         self.mark(element, MESSAGE, label, false)
     }

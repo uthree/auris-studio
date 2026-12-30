@@ -1005,6 +1005,7 @@ impl PianoRoll {
 
     pub(super) fn render_workshop(
         &self,
+        access: &crate::gpui_roll::access::Frame,
         layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> Div {
@@ -1030,7 +1031,9 @@ impl PianoRoll {
             return frame.child(picker);
         }
         if state.show_connection {
-            return frame.child(header).child(self.render_agent(layout, cx));
+            return frame
+                .child(header)
+                .child(self.render_agent(Some(access), layout, cx));
         }
         header = header.children(self.agent.cloud_notice());
         if self.startup_open && !state.pending() {
