@@ -153,7 +153,11 @@ impl PianoRoll {
         )
     }
 
-    pub(super) fn transport_readout(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn transport_readout(
+        &self,
+        nav: &super::Navigation,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let label = if self.count_in_beats > 0 {
             Key::MobileCountBeat
                 .get(ui_language())
@@ -161,16 +165,22 @@ impl PianoRoll {
         } else {
             self.position_label()
         };
-        button("transport-position", label)
-            .min_w(px(84.))
-            .justify_center()
-            .bg(rgb(toggle_color(
-                self.transport_open || self.count_in_beats > 0,
-            )))
-            .on_click(cx.listener(|view, _, _, cx| {
+        nav.bind(
+            button("transport-position", label.clone())
+                .min_w(px(84.))
+                .justify_center()
+                .bg(rgb(toggle_color(
+                    self.transport_open || self.count_in_beats > 0,
+                ))),
+            Key::GroupTransport as usize,
+            &format!("{} · {label}", Key::GroupTransport.get(ui_language())),
+            self.transport_open,
+            cx,
+            |view, cx| {
                 view.transport_open = !view.transport_open;
                 cx.notify();
-            }))
+            },
+        )
     }
 
     pub(super) fn transport_controls(&self, cx: &Context<Self>) -> Div {

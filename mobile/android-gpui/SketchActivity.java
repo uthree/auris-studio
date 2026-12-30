@@ -1,6 +1,7 @@
 package org.auris.studio.gpui;
 
 import android.Manifest;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
@@ -1979,6 +1980,182 @@ public final class SketchActivity extends NativeActivity {
 
     private long backTarget;
     private Object backCallback;
+    private static native void activateAccessibleControl(long token, int action);
+    private static native void adjustAccessibleControl(long token, int action, float value);
+    private long accessTokenForScreen;
+    private FrameLayout accessLayer;
+
+    // GPUI handles ordinary touches. These transparent peers supply Android's
+    // accessibility tree with the clipped bounds and labels of the same controls.
+    private final class AccessiblePeer extends android.view.View {
+        final long token;
+        final int action;
+
+        final boolean textOnly;
+        int scrollRegion;
+        boolean slider;
+        float minimum, maximum, current, step;
+        boolean canScrollUp, canScrollDown;
+
+        AccessiblePeer(long token, int action, boolean textOnly, boolean live) {
+            super(SketchActivity.this);
+            this.token = token;
+            this.action = action;
+            this.textOnly = textOnly;
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+            if (textOnly) {
+                if (live) setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+                return;
+            }
+            setOnClickListener(v -> {
+                if (accessTokenForScreen == token && accessLayer != null && isShown()) {
+                    activateAccessibleControl(token, action);
+                }
+            });
+        }
+
+        @Override public CharSequence getAccessibilityClassName() {
+            if (slider) return android.widget.SeekBar.class.getName();
+            return textOnly ? android.widget.TextView.class.getName() : Button.class.getName();
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(
+                android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            if (slider) {
+                info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
+                        AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, minimum, maximum, current));
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+                if (current > minimum) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                if (current < maximum) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                return;
+            }
+            info.setScrollable(canScrollUp || canScrollDown);
+            if (canScrollUp) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+            if (canScrollDown) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+        }
+
+        @Override public boolean performAccessibilityAction(int id, Bundle args) {
+            if (accessTokenForScreen != token || accessLayer == null || !isShown()) return false;
+            if (slider) {
+                float next;
+                if (id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) next = current + step;
+                else if (id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) next = current - step;
+                else if (id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId()) {
+                    if (args == null) return false;
+                    next = args.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, Float.NaN);
+                } else return super.performAccessibilityAction(id, args);
+                if (!Float.isFinite(next)) return false;
+                next = Math.max(minimum, Math.min(maximum, next));
+                if (next == current) return false;
+                adjustAccessibleControl(token, action, next);
+                return true;
+            }
+            if (canScrollUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                activateAccessibleControl(token, -1 - 2 * scrollRegion);
+                return true;
+            }
+            if (canScrollDown && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                activateAccessibleControl(token, -2 - 2 * scrollRegion);
+                return true;
+            }
+            return super.performAccessibilityAction(id, args);
+        }
+    }
+
+    public void setAccessibleControls(long token, String data) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || token < accessTokenForScreen) return;
+            if ((token != accessTokenForScreen || data.isEmpty()) && accessLayer != null) {
+                ((android.view.ViewGroup) accessLayer.getParent()).removeView(accessLayer);
+                accessLayer = null;
+            }
+            accessTokenForScreen = token;
+            if (data.isEmpty()) return;
+            try {
+                org.json.JSONArray frame = new org.json.JSONArray(data);
+                org.json.JSONArray nodes = frame.getJSONArray(2);
+                if (accessLayer == null) {
+                    accessLayer = new FrameLayout(this) {
+                        private final int[] origin = new int[2];
+
+                        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                            // GPUI reports window coordinates. NativeActivity may inset the
+                            // content frame below the status bar or beside a navigation bar.
+                            getLocationInWindow(origin);
+                            for (int i = 0; i < getChildCount(); i++) {
+                                android.view.View child = getChildAt(i);
+                                FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) child.getLayoutParams();
+                                int x = p.leftMargin - origin[0];
+                                int y = p.topMargin - origin[1];
+                                child.layout(x, y, x + p.width, y + p.height);
+                            }
+                        }
+
+                        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                            return false;
+                        }
+                    };
+                    accessLayer.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    addContentView(accessLayer, new FrameLayout.LayoutParams(-1, -1));
+                }
+                // Remove offscreen peers first so newly revealed rows can be inserted
+                // in paint order without detaching the row that still has focus.
+                android.util.SparseBooleanArray visible = new android.util.SparseBooleanArray();
+                for (int i = 0; i < nodes.length(); i++) {
+                    visible.put(nodes.getJSONArray(i).getInt(0), true);
+                }
+                for (int i = accessLayer.getChildCount() - 1; i >= 0; i--) {
+                    AccessiblePeer peer = (AccessiblePeer) accessLayer.getChildAt(i);
+                    if (!visible.get(peer.action)) accessLayer.removeViewAt(i);
+                }
+                for (int i = 0; i < nodes.length(); i++) {
+                    org.json.JSONArray node = nodes.getJSONArray(i);
+                    int action = node.getInt(0);
+                    AccessiblePeer peer = null;
+                    for (int j = 0; j < accessLayer.getChildCount(); j++) {
+                        AccessiblePeer candidate = (AccessiblePeer) accessLayer.getChildAt(j);
+                        if (candidate.action == action) peer = candidate;
+                    }
+                    if (peer == null) {
+                        peer = new AccessiblePeer(token, action, node.getBoolean(7), node.getBoolean(8));
+                        accessLayer.addView(peer, Math.min(i, accessLayer.getChildCount()));
+                    }
+                    peer.scrollRegion = node.getInt(9);
+                    org.json.JSONArray range = node.optJSONArray(10);
+                    peer.slider = range != null;
+                    if (peer.slider) {
+                        peer.minimum = (float)range.getDouble(0);
+                        peer.maximum = (float)range.getDouble(1);
+                        peer.current = (float)range.getDouble(2);
+                        peer.step = (float)range.getDouble(3);
+                    }
+                    // Frame slot 2 contains the nodes, between the primary and nested limits.
+                    int limits = peer.scrollRegion == 0 ? 0 : 1 + 2 * peer.scrollRegion;
+                    boolean up = frame.getBoolean(limits);
+                    boolean down = frame.getBoolean(limits + 1);
+                    if (peer.canScrollUp != up || peer.canScrollDown != down) {
+                        peer.canScrollUp = up;
+                        peer.canScrollDown = down;
+                        peer.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+                    }
+                    String label = node.getString(1);
+                    if (!android.text.TextUtils.equals(label, peer.getContentDescription())) {
+                        peer.setContentDescription(label);
+                    }
+                    peer.setSelected(node.getBoolean(6));
+                    FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(
+                        node.getInt(4), node.getInt(5));
+                    bounds.leftMargin = node.getInt(2);
+                    bounds.topMargin = node.getInt(3);
+                    peer.setLayoutParams(bounds);
+                }
+            } catch (org.json.JSONException invalid) {
+                Log.w("Auris", "Invalid accessibility tree");
+            }
+        });
+    }
+
     private static native void commitBack(long token);
 
     public void setBackTarget(long token) {

@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::attachment_preview::Source;
-use super::{AgentPanel, Location, Operation, PianoRoll, button};
+use super::{AgentPanel, Frame, Location, Operation, PianoRoll, button, control};
 
 #[derive(Clone)]
 pub(super) struct StagedAttachment {
@@ -287,7 +287,11 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn render_draft_attachments(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_draft_attachments(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let active = self.agent.history.active.as_ref()?;
         let files = self.agent.draft_attachments();
         if files.is_empty() {
@@ -300,10 +304,15 @@ impl PianoRoll {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(Key::AgentAttachmentSendHint.get(ui_language()))
+                .child(Frame::attachment_notice(
+                    access,
+                    0,
+                    Key::AgentAttachmentSendHint.get(ui_language()),
+                ))
                 .children(
                     self.agent
-                        .attachment_audio_hint(files.iter().map(|file| &file.path)),
+                        .attachment_audio_hint(files.iter().map(|file| &file.path))
+                        .map(|hint| Frame::attachment_notice(access, 2, hint)),
                 )
                 .child(
                     div()
@@ -318,7 +327,8 @@ impl PianoRoll {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(
+                                .child(control(
+                                    access,
                                     button(("agent-preview-draft-file", index), "")
                                         .flex_1()
                                         .min_w_0()
@@ -328,14 +338,18 @@ impl PianoRoll {
                                                 .min_w_0()
                                                 .text_ellipsis()
                                                 .child(file_name(&file.path)),
-                                        )
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.open_agent_file_preview(
-                                                Source::Draft(reference.clone()),
-                                                cx,
-                                            );
-                                        })),
-                                )
+                                        ),
+                                    (1 << 23) + 4 * index + 0,
+                                    file_name(&file.path),
+                                    false,
+                                    cx,
+                                    move |view, cx| {
+                                        view.open_agent_file_preview(
+                                            Source::Draft(reference.clone()),
+                                            cx,
+                                        );
+                                    },
+                                ))
                                 .when(
                                     ready
                                         && !self.agent.busy
@@ -343,26 +357,42 @@ impl PianoRoll {
                                             == Some(AttachmentKind::Midi),
                                     |row| {
                                         let file = file.clone();
-                                        row.child(
+                                        row.child(control(
+                                            access,
                                             button(
                                                 ("edit-melody", index),
                                                 Key::AgentQueueEditShort.get(ui_language()),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |view, _, _, cx| {
-                                                    view.begin_melody(Some(file.clone()), cx)
-                                                }),
                                             ),
-                                        )
+                                            (1 << 23) + 4 * index + 1,
+                                            format!(
+                                                "{} · {}",
+                                                Key::AgentQueueEditShort.get(ui_language()),
+                                                file_name(&file.path)
+                                            ),
+                                            false,
+                                            cx,
+                                            move |view, cx| {
+                                                view.begin_melody(Some(file.clone()), cx)
+                                            },
+                                        ))
                                     },
                                 )
                                 .children(ready.then(|| {
-                                    button(
-                                        ("agent-remove-attachment", index),
-                                        Key::MenuRemove.get(ui_language()),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
+                                    control(
+                                        access,
+                                        button(
+                                            ("agent-remove-attachment", index),
+                                            Key::MenuRemove.get(ui_language()),
+                                        ),
+                                        (1 << 23) + 4 * index + 2,
+                                        format!(
+                                            "{} · {}",
+                                            Key::MenuRemove.get(ui_language()),
+                                            file_name(&file.path)
+                                        ),
+                                        false,
+                                        cx,
+                                        move |view, cx| {
                                             if view.agent.can_compose()
                                                 && view.agent.history.active.as_ref().is_some_and(
                                                     |active| active.info.id == conversation,
@@ -374,7 +404,7 @@ impl PianoRoll {
                                                 cx.notify();
                                             }
                                         },
-                                    ))
+                                    )
                                 }))
                         })),
                 ),

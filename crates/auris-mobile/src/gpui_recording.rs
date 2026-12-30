@@ -122,31 +122,39 @@ impl PianoRoll {
             .is_ok_and(|editor| editor.session().is_recording())
     }
 
-    pub(super) fn record_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn record_button(
+        &self,
+        nav: &super::Navigation,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let recording = self.is_recording();
-        button(
-            "record",
-            if recording {
-                auris_i18n::Key::MobileStopRec.get(ui_language())
-            } else {
-                auris_i18n::Key::CmdRecord.get(ui_language())
+        let key = if recording {
+            auris_i18n::Key::MobileStopRec
+        } else {
+            auris_i18n::Key::CmdRecord
+        };
+        nav.bind(
+            button("record", key.get(ui_language()))
+                .when(recording, |b| b.text_color(rgb(0xffffff)))
+                .bg(rgb(if recording {
+                    RECORD_COLOR
+                } else if self.panel == Panel::Recording {
+                    palette().selected
+                } else {
+                    palette().raised
+                })),
+            key as usize,
+            key.get(ui_language()),
+            recording || self.panel == Panel::Recording,
+            cx,
+            |view, cx| {
+                if view.is_recording() {
+                    view.stop_transport(cx);
+                } else {
+                    view.show_recording(cx);
+                }
             },
         )
-        .when(recording, |b| b.text_color(rgb(0xffffff)))
-        .bg(rgb(if recording {
-            RECORD_COLOR
-        } else if self.panel == Panel::Recording {
-            palette().selected
-        } else {
-            palette().raised
-        }))
-        .on_click(cx.listener(|view, _, _, cx| {
-            if view.is_recording() {
-                view.stop_transport(cx);
-            } else {
-                view.show_recording(cx);
-            }
-        }))
     }
 
     pub(super) fn show_recording(&mut self, cx: &mut Context<Self>) {

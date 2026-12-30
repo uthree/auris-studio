@@ -78,26 +78,29 @@ pub(crate) fn query_in_basic(styles: &[VoicevoxStyle], input: &str) -> bool {
     !styles.is_empty() && (styles.len() > 1 || selected_style(styles, input).is_none())
 }
 
-/// Both panels scroll the same list. Each host supplies its themed button.
+/// A settings page can own scrolling so accessibility can reach every row.
+/// Other hosts supply a height for an independently scrolling list.
 pub(crate) fn style_list<E: IntoElement>(
     id: &'static str,
     styles: &[VoicevoxStyle],
     input: &str,
-    height: f32,
-    row: impl Fn(&VoicevoxStyle, bool) -> E,
+    height: Option<f32>,
+    row: impl Fn(usize, &VoicevoxStyle, bool) -> E,
 ) -> gpui::Stateful<gpui::Div> {
     let selected = selected_style(styles, input).map(|style| style.id);
-    div()
-        .id(id)
-        .max_h(px(height))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .children(
-            styles
-                .iter()
-                .map(|style| row(style, selected == Some(style.id))),
-        )
+    let list = div().id(id);
+    match height {
+        Some(height) => list.max_h(px(height)).overflow_y_scroll(),
+        None => list.flex_shrink_0(),
+    }
+    .flex()
+    .flex_col()
+    .children(
+        styles
+            .iter()
+            .enumerate()
+            .map(|(i, style)| row(i, style, selected == Some(style.id))),
+    )
 }
 
 /// Keep a custom connection name when changing the singing style.

@@ -49,7 +49,7 @@ impl Autosave {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum RecoveryDialog {
     #[default]
     Hidden,
@@ -230,12 +230,22 @@ impl PianoRoll {
         })
     }
 
-    pub(super) fn render_recovery_progress(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_recovery_progress(&mut self, cx: &Context<Self>) -> Option<Div> {
+        if self.document_transfer == Some(Key::DiscardRecovery) {
+            let frame = self.accessibility.recovery(None, cx);
+            return Some(
+                div()
+                    .relative()
+                    .child(frame.status(Key::DiscardRecovery))
+                    .child(frame.publish()),
+            );
+        }
         let cancelled = self.recovery.reading.as_ref()?;
         let lang = ui_language();
         let name = recovery_ui::name(self.recovery.snapshots.first()?, lang);
         let stopping = cancelled.load(Ordering::Acquire);
         let request = Arc::clone(cancelled);
+        let frame = self.accessibility.recovery(None, cx);
         Some(
             div()
                 .w_full()
@@ -245,23 +255,32 @@ impl PianoRoll {
                 .items_center()
                 .gap(px(12.))
                 .p(px(14.))
+                .relative()
                 .child(
-                    div()
+                    frame
+                        .progress(messages::recovering(lang, &name))
                         .w_full()
-                        .truncate()
-                        .child(messages::recovering(lang, &name)),
+                        .truncate(),
                 )
                 .when(stopping, |panel| {
-                    panel.child(Key::ExportCancelling.get(lang))
+                    panel.child(frame.status(Key::ExportCancelling))
                 })
                 .when(!stopping, |panel| {
-                    panel.child(button("cancel-recovery", Key::Cancel.get(lang)).on_click(
-                        cx.listener(move |_, _, _, cx| {
+                    let label = Key::Cancel.get(lang);
+                    panel.child(super::access::control(
+                        Some(&frame),
+                        button("cancel-recovery", label),
+                        Key::Cancel as usize,
+                        label.to_owned(),
+                        false,
+                        cx,
+                        move |_, cx| {
                             request.store(true, Ordering::Release);
                             cx.notify();
-                        }),
+                        },
                     ))
-                }),
+                })
+                .child(frame.publish()),
         )
     }
 
@@ -388,7 +407,7 @@ impl PianoRoll {
         });
     }
 
-    pub(super) fn render_recovery(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_recovery(&mut self, cx: &Context<Self>) -> Option<Div> {
         let (title, body, confirm) = match self.recovery.dialog {
             RecoveryDialog::Hidden => return None,
             RecoveryDialog::Snapshot => {
@@ -410,6 +429,39 @@ impl PianoRoll {
                 Key::Discard,
             ),
         };
+        let dialog = self.recovery.dialog;
+        let frame = self.accessibility.recovery(Some(dialog), cx);
+        let decision = |id: &'static str, key: Key, primary: bool| {
+            let label = key.get(ui_language());
+            super::access::control(
+                Some(&frame),
+                button(id, label).when(primary, |b| b.bg(rgb(palette().selected))),
+                key as usize,
+                label.to_owned(),
+                false,
+                cx,
+                move |view, cx| {
+                    if view.recovery.dialog != dialog || view.document_transfer.is_some() {
+                        return;
+                    }
+                    match (dialog, key) {
+                        (_, Key::Cancel) => {
+                            view.recovery.dialog = RecoveryDialog::Hidden;
+                            view.message = None;
+                            cx.notify();
+                        }
+                        (RecoveryDialog::Snapshot, Key::DiscardRecovery) => {
+                            view.discard_recovery(cx)
+                        }
+                        (RecoveryDialog::Snapshot, Key::Recover) => view.recover_project(cx),
+                        (RecoveryDialog::DiscardCurrent, Key::Discard) => {
+                            view.discard_current_recovery(cx)
+                        }
+                        _ => {}
+                    }
+                },
+            )
+        };
         Some(
             div()
                 .w_full()
@@ -424,19 +476,25 @@ impl PianoRoll {
                 .child(
                     div()
                         .id("recovery-message")
+                        .track_scroll(&frame.scroll)
                         .min_h_0()
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(px(8.))
                         .child(recovery_ui::content(
-                            div().text_lg().child(title),
+                            frame.readable(div().text_lg().child(title.clone()), 0, title),
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.))
-                                .child(body)
-                                .children(self.message.clone()),
+                                .child(frame.readable(div().child(body.clone()), 1, body))
+                                .children(self.message.clone().map(|message| {
+                                    frame.message(
+                                        div().id("recovery-error").child(message.clone()),
+                                        message.to_string(),
+                                    )
+                                })),
                         )),
                 )
                 .child(
@@ -446,43 +504,14 @@ impl PianoRoll {
                         .flex_wrap()
                         .justify_end()
                         .gap(px(6.))
-                        .child(
-                            button("recovery-cancel", Key::Cancel.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.recovery.dialog = RecoveryDialog::Hidden;
-                                    view.message = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .when(
-                            matches!(self.recovery.dialog, RecoveryDialog::Snapshot),
-                            |footer| {
-                                footer.child(
-                                    button(
-                                        "recovery-discard",
-                                        Key::DiscardRecovery.get(ui_language()),
-                                    )
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.discard_recovery(cx)),
-                                    ),
-                                )
-                            },
-                        )
-                        .child(
-                            button("recovery-confirm", confirm.get(ui_language()))
-                                .bg(rgb(palette().selected))
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| match view.recovery.dialog {
-                                        RecoveryDialog::Snapshot => view.recover_project(cx),
-                                        RecoveryDialog::DiscardCurrent => {
-                                            view.discard_current_recovery(cx)
-                                        }
-                                        RecoveryDialog::Hidden => {}
-                                    },
-                                )),
-                        ),
-                ),
+                        .child(decision("recovery-cancel", Key::Cancel, false))
+                        .when(dialog == RecoveryDialog::Snapshot, |footer| {
+                            footer.child(decision("recovery-discard", Key::DiscardRecovery, false))
+                        })
+                        .child(decision("recovery-confirm", confirm, true)),
+                )
+                .relative()
+                .child(frame.publish()),
         )
     }
 }

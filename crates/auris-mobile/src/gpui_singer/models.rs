@@ -1,6 +1,7 @@
 //! Device-wide VOICEVOX resources. The picker and network only write to private staging.
 use super::{PianoRoll, button, picked_voice_folder, ui_language};
 use crate::gpui::{Context, Div, div, prelude::*, px};
+use crate::gpui_roll::access::{Frame, control};
 use crate::voice_import;
 use auris_i18n::Key;
 use auris_session::{voice_download::Transfer, voice_setup};
@@ -29,6 +30,14 @@ enum Action {
     Files,
     Folder,
     Remove(String),
+}
+
+fn removal_prompt(library: &Library) -> Key {
+    if library.models.len() == 1 {
+        Key::SingerCoreDeletePrompt
+    } else {
+        Key::MobileModelDelete
+    }
 }
 
 impl PianoRoll {
@@ -60,63 +69,83 @@ impl PianoRoll {
         self.singer.library.deleting = None;
     }
 
-    pub(super) fn model_controls(&self, mut panel: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn model_controls(&self, mut panel: Div, access: &Frame, cx: &Context<Self>) -> Div {
         let lang = ui_language();
         let library = &self.singer.library;
         if !library.bundled {
-            return panel.child(Key::MobileNoCore.get(lang));
+            return panel.child(access.status(Key::MobileNoCore));
         }
         let action = |id: &'static str, key: Key, job: Action| {
-            button(id, key.get(lang))
-                .min_h(px(44.))
-                .on_click(cx.listener(move |v, _, _, cx| {
+            let label = key.get(lang);
+            let description = match &job {
+                Action::Remove(name) => {
+                    let prompt = removal_prompt(library).get(lang);
+                    format!("{label} · {name} · {prompt}")
+                }
+                Action::Official => format!("{label} · {}", Key::MobileModelHelp.get(lang)),
+                _ => label.to_owned(),
+            };
+            control(
+                Some(access),
+                button(id, label).min_h(px(44.)),
+                key as usize,
+                description,
+                false,
+                cx,
+                move |v, cx| {
+                    if let Action::Remove(name) = &job {
+                        if v.singer.library.deleting.as_ref() != Some(name) {
+                            return;
+                        }
+                    }
                     if let Err(e) = v.start_model_job(job.clone(), cx) {
                         v.report_singer_error(e, cx);
                     }
-                }))
+                },
+            )
         };
         if let Some(name) = &library.deleting {
-            let last = library.models.len() == 1;
             return panel
                 .child(name.clone())
-                .child(
-                    if last {
-                        Key::SingerCoreDeletePrompt
-                    } else {
-                        Key::MobileModelDelete
-                    }
-                    .get(lang),
-                )
+                .child(removal_prompt(library).get(lang))
                 .child(action(
                     "confirm-remove-model",
                     Key::MenuDelete,
                     Action::Remove(name.clone()),
                 ))
-                .child(
-                    button("cancel-remove-model", Key::Cancel.get(lang)).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.singer.library.deleting = None;
-                            cx.notify();
-                        },
-                    )),
-                );
+                .child(control(
+                    Some(access),
+                    button("cancel-remove-model", Key::Cancel.get(lang)).min_h(px(44.)),
+                    Key::Cancel as usize,
+                    Key::Cancel.get(lang).to_owned(),
+                    false,
+                    cx,
+                    |v, cx| {
+                        v.singer.library.deleting = None;
+                        cx.notify();
+                    },
+                ));
         }
         panel = panel
             .child("VOICEVOX CORE · 0.16.4")
             .child(Key::MobileModelHelp.get(lang))
-            .child(
-                button("core-terms", Key::MobileModelTerms.get(lang))
-                    .min_h(px(44.))
-                    .on_click(cx.listener(|_, _, _, _| {
-                        crate::gpui_android::markdown_action(
-                            "https://github.com/VOICEVOX/voicevox_vvm/blob/0.16.4/README.md",
-                            true,
-                        );
-                    })),
-            );
+            .child(control(
+                Some(access),
+                button("core-terms", Key::MobileModelTerms.get(lang)).min_h(px(44.)),
+                Key::MobileModelTerms as usize,
+                Key::MobileModelTerms.get(lang).to_owned(),
+                false,
+                cx,
+                |_, _| {
+                    crate::gpui_android::markdown_action(
+                        "https://github.com/VOICEVOX/voicevox_vvm/blob/0.16.4/README.md",
+                        true,
+                    );
+                },
+            ));
         if !library.dictionary {
             if library.repair_dictionary {
-                panel = panel.child(Key::MobileVvmRepair.get(lang));
+                panel = panel.child(access.status(Key::MobileVvmRepair));
             }
             panel = panel
                 .child(action(
@@ -138,7 +167,7 @@ impl PianoRoll {
                         .is_file()
                 })
             {
-                panel = panel.child(Key::MobileCoreAvailable.get(lang));
+                panel = panel.child(access.status(Key::MobileCoreAvailable));
             }
         }
         if !library
@@ -172,51 +201,66 @@ impl PianoRoll {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(name.clone()))
-                    .child(
-                        button(("remove-vvm", i), Key::MenuDelete.get(lang))
-                            .min_h(px(44.))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.singer.library.deleting = Some(name.clone());
-                                cx.notify();
-                            })),
-                    ),
+                    .child(control(
+                        Some(access),
+                        button(("remove-vvm", i), Key::MenuDelete.get(lang)).min_h(px(44.)),
+                        (4 << 28) + i,
+                        format!("{} · {name}", Key::MenuDelete.get(lang)),
+                        false,
+                        cx,
+                        move |v, cx| {
+                            v.singer.library.deleting = Some(name.clone());
+                            cx.notify();
+                        },
+                    )),
             );
         }
         panel.when(library.dictionary && !library.models.is_empty(), |p| {
-            p.child(
-                button("settings-local", Key::BrowserSetupVoicevox.get(lang))
-                    .min_h(px(44.))
-                    .on_click(cx.listener(|v, _, _, cx| v.settings_setup(true, cx))),
-            )
+            p.child(control(
+                Some(access),
+                button("settings-local", Key::BrowserSetupVoicevox.get(lang)).min_h(px(44.)),
+                Key::BrowserSetupVoicevox as usize,
+                format!("VOICEVOX CORE · {}", Key::BrowserSetupVoicevox.get(lang)),
+                false,
+                cx,
+                |v, cx| v.settings_setup(true, cx),
+            ))
         })
     }
 
-    pub(crate) fn core_progress(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn core_progress(&mut self, cx: &Context<Self>) -> Option<Div> {
         let tr = self.singer.library.progress.clone()?;
+        let access = self
+            .accessibility
+            .frame(self.settings_page, Default::default(), cx);
         let (done, total) = tr.progress();
         let lang = ui_language();
         let mut panel = div().flex().flex_col().gap(px(12.)).child("VOICEVOX CORE");
         if tr.cancelled() {
-            panel = panel.child(Key::SingerCancelling.get(lang));
+            panel = panel.child(access.status(Key::SingerCancelling));
         } else if total > 0 && done == total {
-            panel = panel.child(Key::VoiceSetupRegisteringVoice.get(lang));
+            panel = panel.child(access.status(Key::VoiceSetupRegisteringVoice));
         } else {
             panel = panel
-                .child(format!(
+                .child(access.progress(format!(
                     "{:.1} / {:.1} MB",
                     done as f64 / 1e6,
                     total as f64 / 1e6
-                ))
-                .child(
-                    button("core-cancel-download", Key::Cancel.get(lang))
-                        .min_h(px(44.))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            tr.cancel();
-                            cx.notify();
-                        })),
-                );
+                )))
+                .child(control(
+                    Some(&access),
+                    button("core-cancel-download", Key::Cancel.get(lang)).min_h(px(44.)),
+                    5 << 28,
+                    format!("VOICEVOX CORE · {}", Key::Cancel.get(lang)),
+                    false,
+                    cx,
+                    move |_, cx| {
+                        tr.cancel();
+                        cx.notify();
+                    },
+                ));
         }
-        Some(panel)
+        Some(panel.relative().child(access.publish()))
     }
 
     fn start_model_job(

@@ -1,5 +1,6 @@
 //! VOICEVOX shelf registration, named styles, and confirmation of remote synthesis.
 
+use crate::gpui_roll::access::{Frame, control};
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::sync::Arc;
@@ -156,18 +157,25 @@ impl Setup {
         None
     }
 
-    pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
+    pub(super) fn render(&self, access: Option<&Frame>, cx: &Context<PianoRoll>) -> Div {
         let track = self.track;
         let field = |id: &'static str, field: Field| {
-            button(
-                id,
-                format!(
-                    "{} · {}",
-                    field.label().get(ui_language()),
-                    self.draft.value(field)
+            control(
+                access,
+                button(
+                    id,
+                    format!(
+                        "{} · {}",
+                        field.label().get(ui_language()),
+                        self.draft.value(field)
+                    ),
                 ),
+                field.label() as usize,
+                field.label().get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.edit_voicevox_field(track, field, cx),
             )
-            .on_click(cx.listener(move |view, _, _, cx| view.edit_voicevox_field(track, field, cx)))
         };
         let pane = div()
             .flex()
@@ -180,7 +188,10 @@ impl Setup {
             })
             .when(track.is_some(), |pane| pane.child(close(cx)));
         if let Some(label) = self.pending {
-            return pane.child(label.get(ui_language()));
+            return match access {
+                Some(frame) => pane.child(frame.status(label)),
+                None => pane.child(label.get(ui_language())),
+            };
         }
         let pane = pane
             .when(self.draft.url != "voicevox://local", |pane| {
@@ -188,48 +199,72 @@ impl Setup {
             })
             .child(field("voicevox-name", Field::Name))
             .child(field("voicevox-url", Field::Url))
-            .child(
-                button("voicevox-check", Key::VoiceSetupCheck.get(ui_language()))
-                    .on_click(cx.listener(move |view, _, _, cx| view.check_voicevox(track, cx))),
-            );
+            .child(control(
+                access,
+                button("voicevox-check", Key::VoiceSetupCheck.get(ui_language())),
+                Key::VoiceSetupCheck as usize,
+                Key::VoiceSetupCheck.get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.check_voicevox(track, cx),
+            ));
         let mut advanced_teacher = None;
         let pane = if let Some(catalog) = &self.catalog {
             let style = |id: &'static str, slot: StyleSlot, selected: &str| {
                 let current = voicevox_form::selected_style(slot.list(catalog), selected);
                 let label = current.map_or_else(|| selected.to_string(), VoicevoxStyle::label);
+                let role = slot.label().get(ui_language());
+                let title = format!("{role} · {label}");
+                // Engine IDs can span u32. Keep Android peer IDs positive and
+                // separate the teacher and decoder even for shared styles.
+                let base = (2 + slot as usize) << 28;
                 div()
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .child(
-                        button(id, format!("{} · {label}", slot.label().get(ui_language())))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(form) = view.voicevox_setup(track) {
-                                    form.menu = if form.menu == Some(slot) {
-                                        None
-                                    } else {
-                                        Some(slot)
-                                    };
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                    .child(control(
+                        access,
+                        button(id, title.clone()),
+                        slot.label() as usize,
+                        title,
+                        self.menu == Some(slot),
+                        cx,
+                        move |view, cx| {
+                            if let Some(form) = view.voicevox_setup(track) {
+                                form.menu = if form.menu == Some(slot) {
+                                    None
+                                } else {
+                                    Some(slot)
+                                };
+                                cx.notify();
+                            }
+                        },
+                    ))
                     .children((self.menu == Some(slot)).then(|| {
                         voicevox_form::style_list(
                             "voicevox-setup-style-list",
                             slot.list(catalog),
                             selected,
-                            216.,
-                            |style, active| {
+                            access.is_none().then_some(216.),
+                            |index, style, active| {
                                 let style = style.clone();
-                                button(("voicevox-setup-style", style.id as usize), style.label())
+                                control(
+                                    access,
+                                    button(
+                                        ("voicevox-setup-style", style.id as usize),
+                                        style.label(),
+                                    )
                                     .when(active, |row| {
                                         row.bg(crate::gpui::rgb(palette().selected))
                                     })
                                     .min_h(px(44.))
                                     .mb(px(4.))
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                    .flex_shrink_0(),
+                                    base + index + 1,
+                                    format!("{role} · {}", style.label()),
+                                    active,
+                                    cx,
+                                    move |view, cx| {
                                         if let Some(form) = view.voicevox_setup(track) {
                                             form.set_style(slot, &style);
                                             form.menu = None;
@@ -237,17 +272,23 @@ impl Setup {
                                                 form.validated_draft().err().map(Into::into);
                                             cx.notify();
                                         }
-                                    }))
+                                    },
+                                )
                             },
                         )
                     }))
                     .children(current.map(|style| {
                         let style = style.clone();
-                        button((id, 0usize), Key::VoicePolicyOpen.get(ui_language()))
-                            .min_h(px(44.))
-                            .on_click(
-                                cx.listener(move |v, _, _, cx| read_policy(v, style.clone(), cx)),
-                            )
+                        let policy = Key::VoicePolicyOpen.get(ui_language());
+                        control(
+                            access,
+                            button((id, 0usize), policy).min_h(px(44.)),
+                            base,
+                            format!("{policy} · {role} · {}", style.label()),
+                            false,
+                            cx,
+                            move |v, cx| read_policy(v, style.clone(), cx),
+                        )
                     }))
             };
             pane.child(messages::voicevox_engine_connected(
@@ -278,12 +319,17 @@ impl Setup {
             pane
         };
         let pane = pane
-            .child(
+            .child(control(
+                access,
                 button(
                     "voicevox-advanced",
                     Key::VoiceSetupAdvanced.get(ui_language()),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
+                ),
+                Key::VoiceSetupAdvanced as usize,
+                Key::VoiceSetupAdvanced.get(ui_language()).to_owned(),
+                self.advanced,
+                cx,
+                move |view, cx| {
                     if let Some(form) = view.voicevox_setup(track) {
                         form.advanced = !form.advanced;
                         if !form.advanced && form.menu == Some(StyleSlot::Melody) {
@@ -291,8 +337,8 @@ impl Setup {
                         }
                         cx.notify();
                     }
-                })),
-            )
+                },
+            ))
             .when(self.advanced, |pane| {
                 pane.children(advanced_teacher)
                     .children(Field::ADVANCED.map(|item| {
@@ -311,10 +357,15 @@ impl Setup {
                     }))
             });
         pane.when(self.advanced || self.catalog.is_some(), |pane| {
-            pane.child(
-                button("voicevox-save", Key::VoiceSetupSave.get(ui_language()))
-                    .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
-            )
+            pane.child(control(
+                access,
+                button("voicevox-save", Key::VoiceSetupSave.get(ui_language())),
+                Key::VoiceSetupSave as usize,
+                Key::VoiceSetupSave.get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| view.save_voicevox(track, cx),
+            ))
         })
     }
 

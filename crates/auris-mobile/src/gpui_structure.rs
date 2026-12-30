@@ -55,22 +55,32 @@ impl StructureLane {
 }
 
 impl PianoRoll {
-    pub(super) fn structure_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn structure_toggle(
+        &self,
+        nav: &crate::gpui_roll::Navigation,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let visible = self.editor.as_ref().is_ok_and(|editor| {
             self.arrangement
                 .structure
                 .visible(&editor.project().sections)
         });
-        button(
-            "show-structure",
+        nav.bind(
+            button(
+                "show-structure",
+                Key::CmdShowStructureLane.get(ui_language()),
+            )
+            .when(visible, |button| button.bg(rgb(palette().selected))),
+            Key::CmdShowStructureLane as usize,
             Key::CmdShowStructureLane.get(ui_language()),
+            visible,
+            cx,
+            move |view, cx| {
+                view.arrangement.structure.visibility = Some(!visible);
+                view.arrangement.structure.cancel_interaction();
+                cx.notify();
+            },
         )
-        .when(visible, |button| button.bg(rgb(palette().selected)))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            view.arrangement.structure.visibility = Some(!visible);
-            view.arrangement.structure.cancel_interaction();
-            cx.notify();
-        }))
     }
 
     pub(super) fn structure_lane(

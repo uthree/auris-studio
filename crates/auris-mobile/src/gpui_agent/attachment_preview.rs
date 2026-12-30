@@ -1,5 +1,6 @@
 //! Local previews of files selected in the agent composer and stored in a transcript.
 
+use super::{Frame, control};
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
@@ -323,17 +324,25 @@ impl PianoRoll {
         Ok(())
     }
 
-    pub(crate) fn render_agent_file_preview(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(crate) fn render_agent_file_preview(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let pane = self.agent.file_preview.as_ref()?;
+        let readable = |text: String| {
+            div()
+                .child(text.clone())
+                .when_some(access, |body, frame| frame.readable(body, 2, text))
+                .into_any_element()
+        };
         let body: AnyElement = match pane.content.as_ref() {
-            None => div()
-                .child(Key::AttachmentPreviewLoading.get(ui_language()))
-                .into_any_element(),
-            Some(Err(error)) => div().child(error.clone()).into_any_element(),
-            Some(Ok(Content::Text(text))) => div().child(text.clone()).into_any_element(),
-            Some(Ok(Content::Midi(notes))) if notes.is_empty() => div()
-                .child(Key::AttachmentNoNotes.get(ui_language()))
-                .into_any_element(),
+            None => readable(Key::AttachmentPreviewLoading.get(ui_language()).into()),
+            Some(Err(error)) => readable(error.clone()),
+            Some(Ok(Content::Text(text))) => readable(text.clone()),
+            Some(Ok(Content::Midi(notes))) if notes.is_empty() => {
+                readable(Key::AttachmentNoNotes.get(ui_language()).into())
+            }
             Some(Ok(Content::Midi(notes))) => midi_roll(Arc::clone(notes)).into_any_element(),
             Some(Ok(Content::Image(image))) => {
                 let natural = image.size(0);
@@ -353,7 +362,7 @@ impl PianoRoll {
                     .into_any_element()
             }
             Some(Ok(Content::Audio(audio))) => self
-                .render_preview_player(pane, Arc::clone(audio), cx)
+                .render_preview_player(access, pane, Arc::clone(audio), cx)
                 .into_any_element(),
         };
         Some(
@@ -379,16 +388,25 @@ impl PianoRoll {
                                 .text_ellipsis()
                                 .child(pane.title.clone()),
                         )
-                        .child(
+                        .child(control(
+                            access,
                             button(
                                 "agent-close-file-preview",
                                 Key::AttachmentClosePreview.get(ui_language()),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                            ),
+                            (1 << 22) + 0,
+                            format!(
+                                "{} · {}",
+                                Key::AttachmentClosePreview.get(ui_language()),
+                                pane.title
+                            ),
+                            false,
+                            cx,
+                            |view, cx| {
                                 view.close_agent_file_preview();
                                 cx.notify();
-                            })),
-                        ),
+                            },
+                        )),
                 )
                 .child(
                     div()
@@ -403,6 +421,7 @@ impl PianoRoll {
 
     fn render_preview_player(
         &self,
+        access: Option<&Frame>,
         pane: &PreviewPane,
         audio: Arc<AudioBuffer>,
         cx: &Context<Self>,
@@ -431,33 +450,45 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(pane.original.as_ref().map(|_| {
-                        button(
-                            "agent-save-original-audio",
-                            Key::MobileSaveOriginalAudio.get(ui_language()),
+                        control(
+                            access,
+                            button(
+                                "agent-save-original-audio",
+                                Key::MobileSaveOriginalAudio.get(ui_language()),
+                            ),
+                            (1 << 22) + 1,
+                            format!(
+                                "{} · {}",
+                                Key::MobileSaveOriginalAudio.get(ui_language()),
+                                pane.title
+                            ),
+                            false,
+                            cx,
+                            move |view, cx| {
+                                let Some(source) = view
+                                    .agent
+                                    .file_preview
+                                    .as_ref()
+                                    .filter(|current| current.serial == serial)
+                                    .and_then(|current| current.original.clone())
+                                else {
+                                    return;
+                                };
+                                view.save_original_reference(
+                                    serial,
+                                    source.title(),
+                                    move |target| {
+                                        let path = source.original_path()?;
+                                        crate::workspace_files::stage_reference(path, target)
+                                            .map_err(|error| error.to_string())
+                                    },
+                                    cx,
+                                );
+                            },
                         )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let Some(source) = view
-                                .agent
-                                .file_preview
-                                .as_ref()
-                                .filter(|current| current.serial == serial)
-                                .and_then(|current| current.original.clone())
-                            else {
-                                return;
-                            };
-                            view.save_original_reference(
-                                serial,
-                                source.title(),
-                                move |target| {
-                                    let path = source.original_path()?;
-                                    crate::workspace_files::stage_reference(path, target)
-                                        .map_err(|error| error.to_string())
-                                },
-                                cx,
-                            );
-                        }))
                     }))
-                    .child(
+                    .child(control(
+                        access,
                         button(
                             "agent-file-preview-play",
                             if playing {
@@ -466,8 +497,21 @@ impl PianoRoll {
                                 Key::PreviewPlay
                             }
                             .get(ui_language()),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        ),
+                        (1 << 22) + 2,
+                        format!(
+                            "{} · {}",
+                            (if playing {
+                                Key::PreviewPause
+                            } else {
+                                Key::PreviewPlay
+                            })
+                            .get(ui_language()),
+                            pane.title
+                        ),
+                        false,
+                        cx,
+                        move |view, cx| {
                             if let Some(pane) = view
                                 .agent
                                 .file_preview
@@ -487,9 +531,10 @@ impl PianoRoll {
                                     pane.audio.position_seconds = 0.;
                                 }
                             }
-                        })),
-                    )
-                    .child(
+                        },
+                    ))
+                    .child(control(
+                        access,
                         button(
                             "agent-file-preview-mute",
                             if muted {
@@ -498,8 +543,21 @@ impl PianoRoll {
                                 Key::PreviewMute
                             }
                             .get(ui_language()),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        ),
+                        (1 << 22) + 3,
+                        format!(
+                            "{} · {}",
+                            (if muted {
+                                Key::PreviewUnmute
+                            } else {
+                                Key::PreviewMute
+                            })
+                            .get(ui_language()),
+                            pane.title
+                        ),
+                        false,
+                        cx,
+                        move |view, cx| {
                             if let Some(pane) = view
                                 .agent
                                 .file_preview
@@ -513,8 +571,8 @@ impl PianoRoll {
                                 }
                                 cx.notify();
                             }
-                        })),
-                    ),
+                        },
+                    )),
             )
             .child(audio_slider(
                 "agent-file-preview-seek",

@@ -1,5 +1,8 @@
 use crate::agent_modes::phase_turn;
-use crate::gpui_roll::{palette, ui_language};
+use crate::gpui_roll::{
+    access::{Frame, control},
+    palette, ui_language,
+};
 
 use auris_toolbox::phase_commands::PhaseCommand;
 #[path = "../../auris-gpui/src/ui/phase_menu.rs"]
@@ -129,6 +132,7 @@ enum Input {
 }
 
 struct Approval {
+    access_id: usize,
     operation: auris_session::agent_policy::Operation,
     id: u64,
     label: &'static str,
@@ -142,6 +146,10 @@ struct Approval {
 
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
+        // Worker request IDs may repeat across sessions. Never reuse a native
+        // approval action while a delayed Android click could still arrive.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1 << 25);
+        let access_id = NEXT.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
         let tool = event["tool"].as_str()?;
         if matches!(
             tool,
@@ -168,6 +176,7 @@ impl Approval {
                 summary,
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -184,6 +193,7 @@ impl Approval {
                     .replace("{attachment}", command["attachment"].as_str()?),
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -203,6 +213,7 @@ impl Approval {
                 summary: tool.to_owned(),
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -218,6 +229,7 @@ impl Approval {
                 summary: serde_json::to_string_pretty(&command["operation"]).ok()?,
                 command,
                 document: editor.session().agent_document(),
+                access_id,
                 details: false,
             });
         }
@@ -817,6 +829,7 @@ impl Approval {
                     | Command::SuggestIssueReport { .. }
                     | Command::ReportStatus { .. }
             ),
+            access_id,
             details: false,
         })
     }
@@ -949,6 +962,30 @@ pub(super) enum BackTarget {
     Effort,
     ConfirmReload,
     MessageDetail(u64),
+}
+
+/// These panes have independent scroll positions and different action sets.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SettingsPane {
+    #[default]
+    Options,
+    Account,
+    Models,
+    Search,
+}
+
+impl AgentPanel {
+    pub(crate) fn settings_pane(&self) -> SettingsPane {
+        if matches!(self.input.as_ref(), Some((Input::ModelSearch, _))) && self.models.is_some() {
+            SettingsPane::Search
+        } else if self.chat_account_open && self.chat_session.is_some() {
+            SettingsPane::Account
+        } else if self.models.is_some() && !self.busy {
+            SettingsPane::Models
+        } else {
+            SettingsPane::Options
+        }
+    }
 }
 
 impl AgentPanel {
@@ -3132,15 +3169,16 @@ impl PianoRoll {
 
     pub(crate) fn workshop_model_picker(
         &self,
+        access: &Frame,
         cx: &Context<Self>,
     ) -> Option<crate::gpui::AnyElement> {
-        self.agent
-            .models
-            .as_ref()
-            .map(|picker| self.model_picker(picker, cx).into_any_element())
+        self.agent.models.as_ref().map(|picker| {
+            self.model_picker(Some(access), picker, cx)
+                .into_any_element()
+        })
     }
 
-    fn agent_mode_buttons(&self, cx: &Context<Self>) -> crate::gpui::Div {
+    fn agent_mode_buttons(&self, access: Option<&Frame>, cx: &Context<Self>) -> crate::gpui::Div {
         let settings = &self.agent.settings;
 
         div()
@@ -3153,58 +3191,80 @@ impl PianoRoll {
                     .into_iter()
                     .enumerate()
                     .map(|(index, mode)| {
-                        button(
-                            ("agent-mode-option", index),
-                            agent_approval::mode_key(mode).get(ui_language()),
+                        control(
+                            access,
+                            button(
+                                ("agent-mode-option", index),
+                                agent_approval::mode_key(mode).get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .when(mode == settings.policy.mode, |b| {
+                                b.bg(rgb(palette().selected))
+                            }),
+                            agent_approval::mode_key(mode) as usize,
+                            agent_approval::mode_key(mode).get(ui_language()).to_owned(),
+                            mode == settings.policy.mode,
+                            cx,
+                            move |view, cx| {
+                                if !view.agent.busy && view.agent.can_manage_queue() {
+                                    let mut settings = view.agent.settings.clone();
+                                    settings.policy.mode = mode;
+                                    view.agent.status = view.agent.save_connection(settings).err();
+                                    view.agent.choosing_mode = false;
+                                    cx.notify();
+                                }
+                            },
                         )
-                        .min_h(px(44.))
-                        .when(mode == settings.policy.mode, |b| {
-                            b.bg(rgb(palette().selected))
-                        })
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if !view.agent.busy && view.agent.can_manage_queue() {
-                                let mut settings = view.agent.settings.clone();
-                                settings.policy.mode = mode;
-                                view.agent.status = view.agent.save_connection(settings).err();
-                                view.agent.choosing_mode = false;
-                                cx.notify();
-                            }
-                        }))
                     }),
             )
     }
 
-    fn effort_button(&self, cx: &Context<Self>) -> crate::gpui::Stateful<crate::gpui::Div> {
+    fn effort_button(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> crate::gpui::Stateful<crate::gpui::Div> {
         let settings = &self.agent.settings;
         let profile = settings.profile();
-        button(
-            "agent-effort",
+        control(
+            access,
+            button(
+                "agent-effort",
+                format!(
+                    "{}{} · {}",
+                    if settings.fast_mode && settings.supports_fast_mode() {
+                        "⚡ "
+                    } else {
+                        ""
+                    },
+                    Key::AgentEffort.get(ui_language()),
+                    reasoning_options::short_key(profile.effort).get(ui_language())
+                ),
+            )
+            .when(
+                self.in_agent_settings() || self.agent.showing_rules,
+                |button| button.min_h(px(44.)).flex_shrink_0(),
+            ),
+            Key::AgentEffort as usize,
             format!(
-                "{}{} · {}",
-                if settings.fast_mode && settings.supports_fast_mode() {
-                    "⚡ "
-                } else {
-                    ""
-                },
+                "{} · {}",
                 Key::AgentEffort.get(ui_language()),
                 reasoning_options::short_key(profile.effort).get(ui_language())
             ),
+            self.agent.choosing_effort,
+            cx,
+            |view, cx| {
+                if view.agent.can_switch_conversation() {
+                    view.agent.choosing_mode = false;
+                    view.agent.choosing_provider = false;
+                    view.agent.choosing_effort = !view.agent.choosing_effort;
+                    cx.notify();
+                }
+            },
         )
-        .when(
-            self.in_agent_settings() || self.agent.showing_rules,
-            |button| button.min_h(px(44.)).flex_shrink_0(),
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            if view.agent.can_switch_conversation() {
-                view.agent.choosing_mode = false;
-                view.agent.choosing_provider = false;
-                view.agent.choosing_effort = !view.agent.choosing_effort;
-                cx.notify();
-            }
-        }))
     }
 
-    fn effort_panel(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+    fn effort_panel(&self, access: Option<&Frame>, cx: &Context<Self>) -> Option<crate::gpui::Div> {
         let settings = &self.agent.settings;
         let profile = settings.profile();
         (self.agent.choosing_effort && !self.agent.busy).then(|| {
@@ -3215,21 +3275,31 @@ impl PianoRoll {
                     .into_iter()
                     .enumerate()
                     .map(|(index, effort)| {
-                        button(
-                            ("agent-effort-option", index),
-                            reasoning_options::effort_key(effort).get(ui_language()),
+                        control(
+                            access,
+                            button(
+                                ("agent-effort-option", index),
+                                reasoning_options::effort_key(effort).get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .when(profile.effort == effort, |b| b.bg(rgb(palette().selected))),
+                            reasoning_options::effort_key(effort) as usize,
+                            reasoning_options::effort_key(effort)
+                                .get(ui_language())
+                                .to_owned(),
+                            profile.effort == effort,
+                            cx,
+                            move |view, cx| {
+                                if view.agent.can_switch_conversation()
+                                    && view.agent.settings.provider == provider
+                                {
+                                    view.agent.status =
+                                        view.agent.change_effort(effort.as_str()).err();
+                                    view.agent.choosing_effort = false;
+                                    cx.notify();
+                                }
+                            },
                         )
-                        .min_h(px(44.))
-                        .when(profile.effort == effort, |b| b.bg(rgb(palette().selected)))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if view.agent.can_switch_conversation()
-                                && view.agent.settings.provider == provider
-                            {
-                                view.agent.status = view.agent.change_effort(effort.as_str()).err();
-                                view.agent.choosing_effort = false;
-                                cx.notify();
-                            }
-                        }))
                     }),
             );
             div()
@@ -3248,7 +3318,8 @@ impl PianoRoll {
                                 .text_sm()
                                 .child(Key::AgentFastModeHelp.get(ui_language())),
                         )
-                        .child(
+                        .child(control(
+                            access,
                             button(
                                 "agent-fast-mode",
                                 format!(
@@ -3258,34 +3329,42 @@ impl PianoRoll {
                                 ),
                             )
                             .min_h(px(44.))
-                            .when(enabled, |b| b.bg(rgb(palette().selected)))
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if view.agent.can_switch_conversation()
-                                        && view.agent.settings.supports_fast_mode()
-                                        && view.agent.settings.profile().model == model
-                                        && view.agent.settings.profile().server == server
-                                        && view.agent.settings.fast_mode == enabled
-                                    {
-                                        let mut next = view.agent.settings.clone();
-                                        next.fast_mode = !enabled;
-                                        view.agent.status = view.agent.save_connection(next).err();
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
+                            .when(enabled, |b| b.bg(rgb(palette().selected))),
+                            Key::AgentFastMode as usize,
+                            Key::AgentFastMode.get(ui_language()).to_owned(),
+                            enabled,
+                            cx,
+                            move |view, cx| {
+                                if view.agent.can_switch_conversation()
+                                    && view.agent.settings.supports_fast_mode()
+                                    && view.agent.settings.profile().model == model
+                                    && view.agent.settings.profile().server == server
+                                    && view.agent.settings.fast_mode == enabled
+                                {
+                                    let mut next = view.agent.settings.clone();
+                                    next.fast_mode = !enabled;
+                                    view.agent.status = view.agent.save_connection(next).err();
+                                    cx.notify();
+                                }
+                            },
+                        ))
                 })
         })
     }
 
-    fn connection_controls(&self, row: crate::gpui::Div, cx: &Context<Self>) -> crate::gpui::Div {
+    fn connection_controls(
+        &self,
+        access: Option<&Frame>,
+        row: crate::gpui::Div,
+        cx: &Context<Self>,
+    ) -> crate::gpui::Div {
         let settings = &self.agent.settings;
         let profile = settings.profile();
         let in_settings = self.in_agent_settings() || self.agent.showing_rules;
         let size_button =
             |b: crate::gpui::Stateful<crate::gpui::Div>| b.min_h(px(44.)).h_auto().max_w_full();
-        row.child(
+        row.child(control(
+            access,
             button(
                 "agent-provider",
                 format!(
@@ -3294,16 +3373,24 @@ impl PianoRoll {
                     settings.provider.label(),
                 ),
             )
-            .when(in_settings, size_button)
-            .on_click(cx.listener(|view, _, _, cx| {
+            .when(in_settings, size_button),
+            Key::AgentProviderLabel as usize,
+            format!(
+                "{} · {}",
+                Key::AgentProviderLabel.get(ui_language()),
+                settings.provider.label()
+            ),
+            self.agent.choosing_provider,
+            cx,
+            |view, cx| {
                 if !view.agent.busy && view.agent.can_manage_queue() {
                     view.agent.choosing_mode = false;
                     view.agent.choosing_effort = false;
                     view.agent.choosing_provider = !view.agent.choosing_provider;
                     cx.notify();
                 }
-            })),
-        )
+            },
+        ))
         .children(
             [
                 (
@@ -3326,60 +3413,99 @@ impl PianoRoll {
                 settings.provider != Provider::ChatGpt || !matches!(input, Input::Server)
             })
             .map(|(id, input, label)| {
-                button(id, label)
-                    .when(in_settings, size_button)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                control(
+                    access,
+                    button(id, label.clone()).when(in_settings, size_button),
+                    (if matches!(input, Input::Model) {
+                        Key::AgentChooseModel
+                    } else {
+                        Key::AgentUrlLabel
+                    }) as usize,
+                    label,
+                    false,
+                    cx,
+                    move |view, cx| {
                         if matches!(input, Input::Model) {
                             view.fetch_models(cx);
                         } else {
                             view.agent_input(input, cx);
                         }
-                    }))
+                    },
+                )
             }),
         )
         .children((settings.provider == Provider::ChatGpt).then(|| {
-            button("agent-chatgpt", Key::ChatGptAccount.get(ui_language()))
-                .when(in_settings, size_button)
-                .on_click(cx.listener(|view, _, _, cx| view.chat_action("status", cx)))
+            control(
+                access,
+                button("agent-chatgpt", Key::ChatGptAccount.get(ui_language()))
+                    .when(in_settings, size_button),
+                Key::ChatGptAccount as usize,
+                Key::ChatGptAccount.get(ui_language()).to_owned(),
+                false,
+                cx,
+                |view, cx| view.chat_action("status", cx),
+            )
         }))
         .children((settings.provider == Provider::Relay).then(|| {
-            button("agent-relay-token", Key::AgentRelayToken.get(ui_language()))
-                .when(in_settings, size_button)
-                .on_click(cx.listener(|view, _, _, cx| view.agent_input(Input::RelayToken, cx)))
+            control(
+                access,
+                button("agent-relay-token", Key::AgentRelayToken.get(ui_language()))
+                    .when(in_settings, size_button),
+                Key::AgentRelayToken as usize,
+                Key::AgentRelayToken.get(ui_language()).to_owned(),
+                false,
+                cx,
+                |view, cx| view.agent_input(Input::RelayToken, cx),
+            )
         }))
     }
 
-    fn provider_choices(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+    fn provider_choices(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> Option<crate::gpui::Div> {
         self.agent.choosing_provider.then(|| {
             div().flex().flex_wrap().gap(px(6.)).children(
                 [Provider::Ollama, Provider::ChatGpt, Provider::Relay]
                     .into_iter()
                     .enumerate()
                     .map(|(index, provider)| {
-                        button(("agent-provider-option", index), provider.label())
-                            .min_h(px(44.))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        control(
+                            access,
+                            button(("agent-provider-option", index), provider.label())
+                                .min_h(px(44.)),
+                            (1 << 28) + index,
+                            provider.label().to_owned(),
+                            provider == self.agent.settings.provider,
+                            cx,
+                            move |view, cx| {
                                 view.agent.status = view.agent.select_provider(provider).err();
                                 if provider == Provider::ChatGpt && view.agent.status.is_none() {
                                     view.chat_action("status", cx);
                                 }
                                 cx.notify();
-                            }))
+                            },
+                        )
                     }),
             )
         })
     }
 
-    pub(crate) fn connection_overlay(&self, cx: &Context<Self>) -> Option<crate::gpui::AnyElement> {
+    pub(crate) fn connection_overlay(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> Option<crate::gpui::AnyElement> {
         if self.agent.chat_account_open
             && let Some(session) = &self.agent.chat_session
         {
-            return Some(self.chat_account(session, cx).into_any_element());
+            return Some(self.chat_account(access, session, cx).into_any_element());
         }
         if let Some(picker) = &self.agent.models
             && !self.agent.busy
         {
-            return Some(self.model_picker(picker, cx).into_any_element());
+            return Some(self.model_picker(access, picker, cx).into_any_element());
         }
         None
     }
@@ -3395,11 +3521,25 @@ impl PianoRoll {
 
     pub(crate) fn agent_settings_rows(
         &self,
+        access: Option<&Frame>,
         cx: &Context<Self>,
     ) -> crate::gpui::Stateful<crate::gpui::Div> {
         let settings = &self.agent.settings;
+        let help_text = |key: Key| {
+            match access {
+                Some(frame) => frame.status(key),
+                None => div()
+                    .id(("agent-help", key as usize))
+                    .child(key.get(ui_language())),
+            }
+            .text_sm()
+            .flex_shrink_0()
+        };
         let (label, next) =
             agent_approval::compact_threshold(settings.auto_compact_percent, ui_language());
+        // Reserve a range for each setting so identical choices in different rows
+        // remain distinct as the settings page scrolls.
+        let option_id = |field: Key, index: usize| (2 << 28) + ((field as usize) << 12) + index;
         let mut rows = div()
             .id("agent-rules")
             .flex()
@@ -3407,42 +3547,45 @@ impl PianoRoll {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .when_some(access, |rows, a| rows.track_scroll(&a.scroll))
             .gap(px(6.))
-            .child(
-                self.connection_controls(div().flex().flex_wrap().flex_shrink_0().gap(px(6.)), cx),
-            )
-            .children(self.provider_choices(cx))
-            .children(self.agent.cloud_notice())
-            .child(self.provider_check_row(cx))
-            .child(self.effort_button(cx))
-            .children(self.effort_panel(cx))
-            .child(
+            .child(self.connection_controls(
+                access,
+                div().flex().flex_wrap().flex_shrink_0().gap(px(6.)),
+                cx,
+            ))
+            .children(self.provider_choices(access, cx))
+            .children(self.agent.cloud_notice().map(|notice| match access {
+                Some(_) => help_text(Key::AgentOllamaCloud).w_full().into_any_element(),
+                None => notice.into_any_element(),
+            }))
+            .child(self.provider_check_row(access, cx))
+            .child(self.effort_button(access, cx))
+            .children(self.effort_panel(access, cx))
+            .child(control(
+                access,
                 button(
                     "agent-auto-compact",
                     format!("{} · {label}", Key::AgentAutoCompact.get(ui_language())),
                 )
                 .min_h(px(44.))
-                .flex_shrink_0()
-                .on_click(cx.listener(move |view, _, _, cx| {
+                .flex_shrink_0(),
+                Key::AgentAutoCompact as usize,
+                format!("{} · {label}", Key::AgentAutoCompact.get(ui_language())),
+                false,
+                cx,
+                move |view, cx| {
                     if view.agent.can_switch_conversation() {
                         let mut settings = view.agent.settings.clone();
                         settings.auto_compact_percent = Some(next);
                         view.agent.status = view.agent.save_connection(settings).err();
                         cx.notify();
                     }
-                })),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(Key::MobileAgentToolMode.get(ui_language())),
-            )
-            .child(self.agent_mode_buttons(cx))
-            .child(
-                div()
-                    .text_sm()
-                    .child(Key::MobileAgentRulesHelp.get(ui_language())),
-            );
+                },
+            ))
+            .child(help_text(Key::MobileAgentToolMode))
+            .child(self.agent_mode_buttons(access, cx))
+            .child(help_text(Key::MobileAgentRulesHelp));
         if settings.provider == Provider::Ollama {
             use crate::agent_limits::{CONTEXT, OUTPUT, select_context, select_output};
             for (field, current, choices) in [
@@ -3472,12 +3615,18 @@ impl PianoRoll {
                             .flex_shrink_0()
                             .gap(px(4.))
                             .children(choices.iter().copied().enumerate().map(|(index, value)| {
-                                button((id, index), format!("{}K", value / 1024))
-                                    .min_h(px(44.))
-                                    .when(value == current, |button| {
-                                        button.bg(rgb(palette().selected))
-                                    })
-                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                control(
+                                    access,
+                                    button((id, index), format!("{}K", value / 1024))
+                                        .min_h(px(44.))
+                                        .when(value == current, |button| {
+                                            button.bg(rgb(palette().selected))
+                                        }),
+                                    option_id(field, index),
+                                    format!("{} · {}K", field.get(ui_language()), value / 1024),
+                                    value == current,
+                                    cx,
+                                    move |view, cx| {
                                         if !view.agent.can_switch_conversation()
                                             || view.agent.settings.provider != Provider::Ollama
                                         {
@@ -3491,15 +3640,12 @@ impl PianoRoll {
                                         };
                                         view.agent.status = view.agent.save_connection(next).err();
                                         cx.notify();
-                                    }))
+                                    },
+                                )
                             })),
                     );
             }
-            rows = rows.child(
-                div()
-                    .text_sm()
-                    .child(Key::AgentOutputTokensHelp.get(ui_language())),
-            );
+            rows = rows.child(help_text(Key::AgentOutputTokensHelp));
             for field in crate::agent_limits::OllamaField::ALL {
                 let current = field.current(settings.ollama_settings);
                 let choices = field.choices(current, |key| key.get(ui_language()).to_owned());
@@ -3513,10 +3659,18 @@ impl PianoRoll {
                             .gap(px(4.))
                             .children(choices.into_iter().enumerate().map(
                                 |(index, (value, label))| {
-                                    button((field.id(), index), label)
-                                        .min_h(px(44.))
-                                        .when(current == value, |b| b.bg(rgb(palette().selected)))
-                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                    control(
+                                        access,
+                                        button((field.id(), index), label.clone())
+                                            .min_h(px(44.))
+                                            .when(current == value, |b| {
+                                                b.bg(rgb(palette().selected))
+                                            }),
+                                        option_id(field.title(), index),
+                                        format!("{} · {label}", field.title().get(ui_language())),
+                                        current == value,
+                                        cx,
+                                        move |view, cx| {
                                             if !view.agent.can_switch_conversation()
                                                 || view.agent.settings.provider != Provider::Ollama
                                             {
@@ -3527,7 +3681,8 @@ impl PianoRoll {
                                             view.agent.status =
                                                 view.agent.save_connection(next).err();
                                             cx.notify();
-                                        }))
+                                        },
+                                    )
                                 },
                             )),
                     );
@@ -3540,40 +3695,43 @@ impl PianoRoll {
                     .flex_wrap()
                     .flex_shrink_0()
                     .gap(px(6.))
-                    .child(
+                    .child(control(
+                        access,
                         button(
                             "agent-system-prompt",
                             Key::AgentSystemPrompt.get(ui_language()),
                         )
-                        .min_h(px(44.))
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.agent_input(Input::SystemPrompt, cx)),
-                        ),
-                    )
+                        .min_h(px(44.)),
+                        Key::AgentSystemPrompt as usize,
+                        Key::AgentSystemPrompt.get(ui_language()).to_owned(),
+                        false,
+                        cx,
+                        |view, cx| view.agent_input(Input::SystemPrompt, cx),
+                    ))
                     .when(!settings.system_prompt.is_empty(), |row| {
-                        row.child(
+                        row.child(control(
+                            access,
                             button(
                                 "agent-system-prompt-reset",
                                 Key::AgentPromptReset.get(ui_language()),
                             )
-                            .min_h(px(44.))
-                            .on_click(cx.listener(|view, _, _, cx| {
+                            .min_h(px(44.)),
+                            Key::AgentPromptReset as usize,
+                            Key::AgentPromptReset.get(ui_language()).to_owned(),
+                            false,
+                            cx,
+                            |view, cx| {
                                 if view.agent.can_switch_conversation() {
                                     let mut settings = view.agent.settings.clone();
                                     settings.system_prompt.clear();
                                     view.agent.status = view.agent.save_connection(settings).err();
                                     cx.notify();
                                 }
-                            })),
-                        )
+                            },
+                        ))
                     }),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .flex_shrink_0()
-                    .child(Key::AgentSystemPromptHelp.get(ui_language())),
-            );
+            .child(help_text(Key::AgentSystemPromptHelp));
         let prefs = settings.preferences();
         for (field, help, id, current) in [
             (
@@ -3590,17 +3748,22 @@ impl PianoRoll {
             ),
         ] {
             let expanded = self.agent.expanded_tool_limit == Some(field);
-            rows = rows.child(
+            rows = rows.child(control(
+                access,
                 crate::gpui_roll::disclosure_button(
                     id,
                     format!("{} · {current}", field.get(ui_language())),
                     expanded,
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
+                ),
+                field as usize,
+                format!("{} · {current}", field.get(ui_language())),
+                expanded,
+                cx,
+                move |view, cx| {
                     view.agent.expanded_tool_limit = (!expanded).then_some(field);
                     cx.notify();
-                })),
-            );
+                },
+            ));
             if expanded {
                 let calls = field == Key::AgentToolCallLimit;
                 let values = if calls {
@@ -3608,42 +3771,42 @@ impl PianoRoll {
                 } else {
                     crate::agent_limits::tool_failures().collect()
                 };
-                rows = rows
-                    .child(
-                        div()
-                            .text_sm()
-                            .flex_shrink_0()
-                            .child(help.get(ui_language())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .flex_shrink_0()
-                            .gap(px(4.))
-                            .children(values.into_iter().map(|value| {
+                rows = rows.child(help_text(help)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .children(values.into_iter().enumerate().map(|(index, value)| {
+                            control(
+                                access,
                                 button((id, value), value.to_string())
                                     .min_h(px(44.))
                                     .min_w(px(44.))
-                                    .when(current == value, |row| row.bg(rgb(palette().selected)))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if !view.agent.can_switch_conversation() {
-                                            return;
-                                        }
-                                        let mut next = view.agent.settings.clone();
-                                        if calls {
-                                            next.max_tool_calls = Some(value as u32);
-                                        } else {
-                                            next.max_tool_failures = Some(value as u8);
-                                        }
-                                        view.agent.status = view.agent.save_connection(next).err();
-                                        if view.agent.status.is_none() {
-                                            view.agent.expanded_tool_limit = None;
-                                        }
-                                        cx.notify();
-                                    }))
-                            })),
-                    );
+                                    .when(current == value, |row| row.bg(rgb(palette().selected))),
+                                option_id(field, index),
+                                format!("{} · {value}", field.get(ui_language())),
+                                current == value,
+                                cx,
+                                move |view, cx| {
+                                    if !view.agent.can_switch_conversation() {
+                                        return;
+                                    }
+                                    let mut next = view.agent.settings.clone();
+                                    if calls {
+                                        next.max_tool_calls = Some(value as u32);
+                                    } else {
+                                        next.max_tool_failures = Some(value as u8);
+                                    }
+                                    view.agent.status = view.agent.save_connection(next).err();
+                                    if view.agent.status.is_none() {
+                                        view.agent.expanded_tool_limit = None;
+                                    }
+                                    cx.notify();
+                                },
+                            )
+                        })),
+                );
             }
         }
         let configured = self.agent.configured_rules_only;
@@ -3653,17 +3816,22 @@ impl PianoRoll {
             Some(agent_modes::AUDIO_EXPORT),
             configured,
         );
-        rows = rows.child(
+        rows = rows.child(control(
+            access,
             button("agent-rule-filter", toggle.get(ui_language()))
                 .flex_shrink_0()
-                .min_h(px(44.))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.agent.configured_rules_only = !configured;
-                    cx.notify();
-                })),
-        );
+                .min_h(px(44.)),
+            toggle as usize,
+            toggle.get(ui_language()).to_owned(),
+            false,
+            cx,
+            move |view, cx| {
+                view.agent.configured_rules_only = !configured;
+                cx.notify();
+            },
+        ));
         if rules.is_empty() {
-            rows = rows.child(Key::AgentRulesEmpty.get(ui_language()));
+            rows = rows.child(help_text(Key::AgentRulesEmpty));
         }
         let relay = settings.provider == Provider::Relay;
         let dictionary = self
@@ -3689,44 +3857,61 @@ impl PianoRoll {
                 label.push_str(reason.get(ui_language()));
             }
             rows = rows.child(
-                agent_approval::rule_row(label)
+                agent_approval::rule_row(label.clone())
                     .flex_shrink_0()
                     .text_sm()
-                    .child(
+                    .child(control(
+                        access,
                         button(("agent-rule", index), rule.state.get(ui_language()))
                             .bg(rgb(color))
-                            .min_h(px(44.))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if !view.agent.busy
-                                    && view.agent.can_manage_queue()
-                                    && (view.agent.showing_rules || view.in_agent_settings())
-                                {
-                                    let mut settings = view.agent.settings.clone();
-                                    view.agent.status = settings
-                                        .policy
-                                        .set_rule(operation, next)
-                                        .and_then(|_| view.agent.save_connection(settings))
-                                        .err();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                            .min_h(px(44.)),
+                        (3 << 28) + index,
+                        format!("{label} · {}", rule.state.get(ui_language())),
+                        false,
+                        cx,
+                        move |view, cx| {
+                            if !view.agent.busy
+                                && view.agent.can_manage_queue()
+                                && (view.agent.showing_rules || view.in_agent_settings())
+                            {
+                                let mut settings = view.agent.settings.clone();
+                                view.agent.status = settings
+                                    .policy
+                                    .set_rule(operation, next)
+                                    .and_then(|_| view.agent.save_connection(settings))
+                                    .err();
+                                cx.notify();
+                            }
+                        },
+                    )),
             );
         }
 
         rows
     }
 
+    pub(super) fn searching_agent_panel(&self) -> bool {
+        match self.agent.input.as_ref().map(|(input, _)| input) {
+            Some(Input::Search) => self.agent.history.browser,
+            Some(Input::ModelSearch) => self.agent.models.is_some(),
+            _ => false,
+        }
+    }
+
     /// The native search field owns focus above the keyboard. Give its live
     /// matches the rest of the pane, including space normally used by the tabs.
-    pub(super) fn live_search_results(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+    pub(super) fn live_search_results(
+        &self,
+        access: Option<&Frame>,
+        cx: &Context<Self>,
+    ) -> Option<crate::gpui::Div> {
         let (input, _) = self.agent.input.as_ref()?;
         let results = match input {
             Input::Search if self.agent.history.browser => {
-                self.conversation_results(cx).into_any_element()
+                self.conversation_results(access, cx).into_any_element()
             }
             Input::ModelSearch => self
-                .model_results(self.agent.models.as_ref()?, cx)
+                .model_results(access, self.agent.models.as_ref()?, cx)
                 .into_any_element(),
             _ => return None,
         };
@@ -3744,6 +3929,7 @@ impl PianoRoll {
 
     pub(super) fn render_agent(
         &self,
+        access: Option<&Frame>,
         layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -3754,7 +3940,7 @@ impl PianoRoll {
         if let Some(d) = &self.agent.midi {
             return self.melody_editor(d, cx);
         }
-        let header = self.render_conversation_header(cx);
+        let header = self.render_conversation_header(access, cx);
         let frame = div()
             .flex()
             .flex_col()
@@ -3763,14 +3949,14 @@ impl PianoRoll {
             .gap(px(8.))
             .child(header);
         if self.agent.history.browser {
-            return frame.child(self.render_conversation_browser(cx));
+            return frame.child(self.render_conversation_browser(access, cx));
         }
         if let Some(preview) = &self.agent.history.preview {
             return frame
-                .child(self.render_conversation_preview(preview, cx))
-                .children(self.render_agent_file_preview(cx));
+                .child(self.render_conversation_preview(access, preview, cx))
+                .children(self.render_agent_file_preview(access, cx));
         }
-        if let Some(actions) = self.conversation_actions(cx) {
+        if let Some(actions) = self.conversation_actions(access, cx) {
             return frame.child(
                 div()
                     .id("active-conversation-actions")
@@ -3782,7 +3968,8 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
-        if let Some(page) = self.connection_overlay(cx) {
+        let settings_frame = access.map(Frame::list_frame);
+        if let Some(page) = self.connection_overlay(settings_frame.as_ref(), cx) {
             return frame.child(page);
         }
         if self.agent.showing_help && !self.agent.busy {
@@ -3809,35 +3996,44 @@ impl PianoRoll {
                 );
         }
         if self.agent.showing_rules && !self.agent.busy {
-            let rows = self.agent_settings_rows(cx);
+            let rows = self.agent_settings_rows(settings_frame.as_ref(), cx);
             return frame
-                .child(div().flex().flex_wrap().gap(px(6.)).child(
-                    button("agent-compact", Key::AgentCompact.get(ui_language())).on_click(
-                        cx.listener(|view, _, _, cx| {
-                            if view.agent.busy || !view.agent.can_compose() {
-                                return;
-                            }
-                            if let Err(error) = view.agent.settings.check_ready() {
-                                view.agent.status = Some(error);
-                                cx.notify();
-                                return;
-                            }
-                            view.agent.showing_rules = false;
-                            view.agent.queue_paused = true;
-                            view.agent_operation(Operation::Compact, cx);
-                        }),
-                    ),
-                ))
-                .child(
+                .child(div().flex().flex_wrap().gap(px(6.)).child(control(
+                    access,
+                    button("agent-compact", Key::AgentCompact.get(ui_language())),
+                    (1 << 18) + Key::AgentCompact as usize,
+                    Key::AgentCompact.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
+                        if view.agent.busy || !view.agent.can_compose() {
+                            return;
+                        }
+                        if let Err(error) = view.agent.settings.check_ready() {
+                            view.agent.status = Some(error);
+                            cx.notify();
+                            return;
+                        }
+                        view.agent.showing_rules = false;
+                        view.agent.queue_paused = true;
+                        view.agent_operation(Operation::Compact, cx);
+                    },
+                )))
+                .child(control(
+                    access,
                     button(
                         "agent-rules-back",
                         Key::AgentBackToConversation.get(ui_language()),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    ),
+                    (1 << 18) + Key::AgentBackToConversation as usize,
+                    Key::AgentBackToConversation.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
                         view.agent.showing_rules = false;
                         cx.notify();
-                    })),
-                )
+                    },
+                ))
                 .children(self.agent.status_text())
                 .child(rows);
         }
@@ -3848,30 +4044,40 @@ impl PianoRoll {
             .gap(px(4.))
             .child(
                 self.connection_controls(
+                    access,
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
                         .when(!self.startup_open, |row| {
-                            row.child(super::gpui_roll::workshop_button(cx))
+                            row.child(super::gpui_roll::workshop_button(access, cx))
                         })
-                        .child(self.effort_button(cx))
-                        .child(
-                            button("agent-permissions", Key::Settings.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    if !view.agent.busy && view.agent.can_manage_queue() {
-                                        view.agent.choosing_mode = false;
-                                        view.agent.choosing_provider = false;
-                                        view.agent.choosing_effort = false;
-                                        view.agent.expanded_tool_limit = None;
-                                        view.agent.configured_rules_only = false;
-                                        view.agent.showing_rules = true;
-                                        cx.notify();
-                                    }
-                                }),
+                        .child(self.effort_button(access, cx))
+                        .child(control(
+                            access,
+                            button("agent-permissions", Key::Settings.get(ui_language())),
+                            (1 << 18) + Key::Settings as usize,
+                            format!(
+                                "{} · {}",
+                                Key::Settings.get(ui_language()),
+                                Key::AgentPanel.get(ui_language())
                             ),
-                        )
-                        .child(
+                            false,
+                            cx,
+                            |view, cx| {
+                                if !view.agent.busy && view.agent.can_manage_queue() {
+                                    view.agent.choosing_mode = false;
+                                    view.agent.choosing_provider = false;
+                                    view.agent.choosing_effort = false;
+                                    view.agent.expanded_tool_limit = None;
+                                    view.agent.configured_rules_only = false;
+                                    view.agent.showing_rules = true;
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(control(
+                            access,
                             button(
                                 "agent-mode",
                                 format!(
@@ -3880,29 +4086,40 @@ impl PianoRoll {
                                     agent_approval::mode_key(self.agent.turn_policy().mode)
                                         .get(ui_language())
                                 ),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                            ),
+                            (1 << 18) + Key::AgentApprovalMode as usize,
+                            format!(
+                                "{} · {}",
+                                Key::AgentApprovalMode.get(ui_language()),
+                                agent_approval::mode_key(self.agent.turn_policy().mode)
+                                    .get(ui_language())
+                            ),
+                            false,
+                            cx,
+                            |view, cx| {
                                 if !view.agent.busy && view.agent.can_manage_queue() {
                                     view.agent.choosing_provider = false;
                                     view.agent.choosing_effort = false;
                                     view.agent.choosing_mode = !view.agent.choosing_mode;
                                     cx.notify();
                                 }
-                            })),
-                        ),
+                            },
+                        )),
                     cx,
                 ),
             )
             .children(self.agent.cloud_notice())
-            .children(self.effort_panel(cx))
+            .children(self.effort_panel(access, cx))
             .children(
-                (self.agent.choosing_mode && !self.agent.busy).then(|| self.agent_mode_buttons(cx)),
+                (self.agent.choosing_mode && !self.agent.busy)
+                    .then(|| self.agent_mode_buttons(access, cx)),
             )
-            .children(self.provider_choices(cx));
+            .children(self.provider_choices(access, cx));
         if self.startup_open {
             return frame.children(self.agent.status_text()).child(setup);
         }
         let awaiting = self.agent.pending.is_some();
+        let reading = access.map(|frame| frame.scrolling(&self.agent.scroll));
         let transcript = div()
             .id("agent-messages")
             .track_scroll(&self.agent.scroll)
@@ -3941,9 +4158,9 @@ impl PianoRoll {
             .children(history.active.iter().flat_map(|active| {
                 let messages = &active.transcript.messages;
                 let start = self.agent.transcript_window.start(messages.len());
-                messages[start..]
-                    .iter()
-                    .map(|message| self.render_agent_message(message, &active.info.id, false, cx))
+                messages[start..].iter().map(|message| {
+                    self.render_agent_message(reading.as_ref(), message, &active.info.id, false, cx)
+                })
             }))
             .children(
                 (!self.agent.busy
@@ -3988,7 +4205,7 @@ impl PianoRoll {
             )
             .when(awaiting, |body| {
                 body.children(self.render_agent_queue(queue_height, cx))
-                    .children(self.render_draft_attachments(cx))
+                    .children(self.render_draft_attachments(access, cx))
             })
             .children(
                 self.agent
@@ -4001,27 +4218,58 @@ impl PianoRoll {
                             .p(px(8.))
                             .bg(rgb(palette().surface))
                             .child(agent_approval::approval_arguments(&approval.command))
+                            .when_some(reading.as_ref(), |body, frame| {
+                                frame.readable(body, 1, approval.command.to_string())
+                            })
                     }),
             );
         let approval = self.agent.pending.as_ref().map(|approval| {
             let id = approval.id;
+            let access_id = approval.access_id;
+            let project = self
+                .editor
+                .as_ref()
+                .map(|editor| editor.project().name.as_str())
+                .unwrap_or_default();
+            let details_label = if approval.details {
+                Key::ToolbarHide
+            } else {
+                Key::AgentToolArguments
+            }
+            .get(ui_language());
             let respond = |answer: Answer| {
                 let label = answer.label().get(ui_language());
-                button(label, label)
-                    .bg(rgb(match answer {
+                control(
+                    access,
+                    button(label, label).bg(rgb(match answer {
                         Answer::Deny => palette().danger_soft(),
                         Answer::Always => palette().raised,
                         _ => palette().selected,
-                    }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Ok(editor) = &mut view.editor
+                    })),
+                    access_id
+                        + match answer {
+                            Answer::Once | Answer::Reviewed => 0,
+                            Answer::Always => 1,
+                            Answer::Deny => 2,
+                        },
+                    label.to_owned(),
+                    false,
+                    cx,
+                    move |view, cx| {
+                        if view
+                            .agent
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.access_id == access_id)
+                            && let Ok(editor) = &mut view.editor
                             && let Err(error) = view.agent.decide(id, answer, editor)
                         {
                             view.agent.stop(editor);
                             view.agent.status = Some(error);
                         }
                         cx.notify();
-                    }))
+                    },
+                )
             };
             div()
                 .flex()
@@ -4030,15 +4278,32 @@ impl PianoRoll {
                 .gap(px(6.))
                 .p(px(8.))
                 .bg(rgb(palette().surface))
-                .child(agent_approval::approval_heading(
-                    self.editor
-                        .as_ref()
-                        .map(|editor| editor.project().name.as_str())
-                        .unwrap_or_default(),
-                    &approval.operation,
-                    &approval.command,
-                    |key| key.get(ui_language()),
-                ))
+                .child(
+                    agent_approval::approval_heading(
+                        project,
+                        &approval.operation,
+                        &approval.command,
+                        |key| key.get(ui_language()),
+                    )
+                    .when_some(access, |heading, frame| {
+                        let summary = agent_approval::approval_summary(
+                            &approval.operation,
+                            &approval.command,
+                        )
+                        .map(|key| key.get(ui_language()))
+                        .unwrap_or_default();
+                        frame.readable(
+                            heading,
+                            0,
+                            format!(
+                                "{} · {summary} · {project} · {} · {}",
+                                Key::AgentApprovalTitle.get(ui_language()),
+                                approval.operation.name,
+                                approval.summary
+                            ),
+                        )
+                    }),
+                )
                 .when(!approval.summary.is_empty(), |card| {
                     card.child(agent_approval::approval_description(
                         approval.id,
@@ -4052,25 +4317,28 @@ impl PianoRoll {
                         .flex_wrap()
                         .child(respond(Answer::Once))
                         .child(respond(Answer::Deny))
-                        .child(
-                            button(
-                                "agent-approval-details",
-                                if approval.details {
-                                    Key::ToolbarHide.get(ui_language())
-                                } else {
-                                    Key::AgentToolArguments.get(ui_language())
-                                },
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(approval) = &mut view.agent.pending {
+                        .child(control(
+                            access,
+                            button("agent-approval-details", details_label),
+                            access_id + 3,
+                            details_label.to_owned(),
+                            approval.details,
+                            cx,
+                            move |view, cx| {
+                                if let Some(approval) = view
+                                    .agent
+                                    .pending
+                                    .as_mut()
+                                    .filter(|p| p.access_id == access_id)
+                                {
                                     approval.details = !approval.details;
                                     if approval.details {
                                         view.agent.show_latest();
                                     }
                                 }
                                 cx.notify();
-                            })),
-                        ),
+                            },
+                        )),
                 )
                 .when(
                     approval.details
@@ -4088,22 +4356,32 @@ impl PianoRoll {
                 } else {
                     Key::AgentAttachSelection
                 };
-                button("agent-attach-selection", key.get(ui_language())).on_click(cx.listener(
-                    |view, _, _, cx| {
+                control(
+                    access,
+                    button("agent-attach-selection", key.get(ui_language())),
+                    key as usize,
+                    key.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
                         if view.agent.draft_selection.take().is_none() {
                             view.agent.draft_selection = view.capture_agent_selection();
                         }
                         cx.notify();
                     },
-                ))
+                )
             })
         };
         let attach_files = || {
             self.agent.can_compose().then(|| {
-                button("agent-attach-files", Key::AttachFiles.get(ui_language())).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.pick_agent_attachment(AttachmentTarget::Draft, cx)
-                    }),
+                control(
+                    access,
+                    button("agent-attach-files", Key::AttachFiles.get(ui_language())),
+                    Key::AttachFiles as usize,
+                    Key::AttachFiles.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| view.pick_agent_attachment(AttachmentTarget::Draft, cx),
                 )
             })
         };
@@ -4113,15 +4391,21 @@ impl PianoRoll {
                 .flex()
                 .flex_shrink_0()
                 .children((!self.agent.stop_requested).then(|| {
-                    button("agent-stop", Key::AgentStop.get(ui_language())).on_click(cx.listener(
-                        |view, _, _, cx| {
+                    control(
+                        access,
+                        button("agent-stop", Key::AgentStop.get(ui_language())),
+                        Key::AgentStop as usize,
+                        Key::AgentStop.get(ui_language()).to_owned(),
+                        false,
+                        cx,
+                        |view, cx| {
                             if let Ok(editor) = &mut view.editor {
                                 view.agent.stop(editor);
                             }
                             view.watch_agent_if_needed(cx);
                             cx.notify();
                         },
-                    ))
+                    )
                 }))
                 .children(
                     self.agent
@@ -4229,7 +4513,7 @@ impl PianoRoll {
             )
             .children(approval)
             .when(!awaiting, |frame| {
-                frame.children(self.render_agent_file_preview(cx))
+                frame.children(self.render_agent_file_preview(access, cx))
             })
             .children(
                 self.agent
@@ -4247,7 +4531,7 @@ impl PianoRoll {
             .when(!awaiting, |frame| {
                 frame
                     .children(self.render_agent_queue(queue_height, cx))
-                    .children(self.render_draft_attachments(cx))
+                    .children(self.render_draft_attachments(access, cx))
             })
             .child(if self.agent.busy {
                 div()
@@ -4305,7 +4589,7 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(self.agent_history_controls(cx))
+                    .child(self.agent_history_controls(access, cx))
                     .when(
                         self.agent.can_compose()
                             && self.agent.can_attach_music()
@@ -4314,31 +4598,37 @@ impl PianoRoll {
                                 .as_ref()
                                 .is_ok_and(|editor| editor.agent_clip().is_some()),
                         |row| {
-                            row.child(
+                            row.child(control(
+                                access,
                                 button(
                                     "agent-attach-midi-clip",
                                     Key::AgentMidiClip.get(ui_language()),
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        if let Err(error) = view.attach_agent_clip() {
-                                            view.agent.status = Some(error);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
+                                ),
+                                Key::AgentMidiClip as usize,
+                                Key::AgentMidiClip.get(ui_language()).to_owned(),
+                                false,
+                                cx,
+                                |view, cx| {
+                                    if let Err(error) = view.attach_agent_clip() {
+                                        view.agent.status = Some(error);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                         },
                     )
                     .when(
                         self.agent.can_compose() && self.agent.can_attach_music(),
                         |row| {
-                            row.child(
-                                button("agent-new-midi", Key::AgentMidiNew.get(ui_language()))
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.begin_melody(None, cx)),
-                                    ),
-                            )
+                            row.child(control(
+                                access,
+                                button("agent-new-midi", Key::AgentMidiNew.get(ui_language())),
+                                Key::AgentMidiNew as usize,
+                                Key::AgentMidiNew.get(ui_language()).to_owned(),
+                                false,
+                                cx,
+                                |view, cx| view.begin_melody(None, cx),
+                            ))
                         },
                     )
                     .children(attach_files())
@@ -4405,6 +4695,7 @@ pub(crate) fn model_row(
 }
 
 fn search_field(
+    access: Option<&Frame>,
     id: &'static str,
     hint: Key,
     query: &str,
@@ -4416,7 +4707,8 @@ fn search_field(
         .items_center()
         .flex_shrink_0()
         .gap(px(6.))
-        .child(
+        .child(control(
+            access,
             div()
                 .id(id)
                 .flex_1()
@@ -4433,18 +4725,28 @@ fn search_field(
                     hint.get(ui_language()).to_owned()
                 } else {
                     query.to_owned()
-                }))
-                .on_click(cx.listener(move |view, _, _, cx| view.agent_input(input, cx))),
-        )
+                })),
+            hint as usize,
+            hint.get(ui_language()).to_owned(),
+            false,
+            cx,
+            move |view, cx| view.agent_input(input, cx),
+        ))
         .children((!query.is_empty()).then(|| {
-            button("agent-clear-query", "×")
-                .min_w(px(44.))
-                .on_click(cx.listener(move |view, _, _, cx| {
+            control(
+                access,
+                button("agent-clear-query", "×").min_w(px(44.)),
+                Key::MenuClear as usize,
+                Key::MenuClear.get(ui_language()).to_owned(),
+                false,
+                cx,
+                move |view, cx| {
                     if let Err(error) = view.agent.apply_input(input, "") {
                         view.agent.status = Some(error);
                     }
                     cx.notify();
-                }))
+                },
+            )
         }))
 }
 

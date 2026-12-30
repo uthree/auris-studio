@@ -14,9 +14,18 @@ use super::{
     mixer_routing_ui::{destination_name, output_choices, output_summary, sidechain_choices},
 };
 
-pub(super) fn add_bus_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("add-bus", Key::MenuNewBusTrack.get(ui_language())).on_click(cx.listener(
-        |view, _, _, cx| {
+pub(super) fn add_bus_button(
+    access: Option<&super::access::Frame>,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    super::access::control(
+        access,
+        button("add-bus", Key::MenuNewBusTrack.get(ui_language())),
+        Key::MenuNewBusTrack as usize,
+        Key::MenuNewBusTrack.get(ui_language()).to_owned(),
+        false,
+        cx,
+        |view, cx| {
             view.edit(
                 |editor| {
                     let name = messages::new_bus_name(ui_language(), editor.track_rows().len() + 1);
@@ -28,27 +37,32 @@ pub(super) fn add_bus_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
             view.master_mixer = false;
             view.parameter_preview = None;
         },
-    ))
+    )
 }
 
-pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn output_button(
+    nav: &super::Navigation,
+    editor: &Editor,
+    track: TrackId,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let project = editor.project();
     let outputs = project.track(track).map_or(&[][..], |track| &track.outputs);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(Key::OutputShort.get(ui_language()))
-        .child(
-            button(
-                "mixer-output-picker",
-                output_summary(project, outputs, ui_language()),
-            )
-            .min_w_0()
-            .flex_1()
-            .truncate()
-            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Routing, cx))),
-        )
+    let summary = output_summary(project, outputs, ui_language());
+    let title = Key::OutputShort.get(ui_language());
+    div().flex().items_center().gap(px(8.)).child(title).child(
+        nav.bind(
+            button("mixer-output-picker", summary.clone())
+                .min_w_0()
+                .flex_1()
+                .truncate(),
+            Key::OutputShort as usize,
+            &format!("{title} · {summary}"),
+            false,
+            cx,
+            |view, cx| view.show_panel(Panel::Routing, cx),
+        ),
+    )
 }
 
 pub(super) fn routing_controls(
