@@ -57,6 +57,7 @@ pub(super) struct State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Vertical,
+    Recovery(Option<super::recovery::RecoveryDialog>),
     WrappedToolbar,
     CompactToolbar,
 }
@@ -69,6 +70,15 @@ impl State {
         cx: &Context<PianoRoll>,
     ) -> Frame {
         self.surface(page, scroll, Layout::Vertical, cx)
+    }
+
+    // Changing the decision invalidates queued actions from the previous prompt.
+    pub(super) fn recovery(
+        &mut self,
+        dialog: Option<super::recovery::RecoveryDialog>,
+        cx: &Context<PianoRoll>,
+    ) -> Frame {
+        self.surface(None, Default::default(), Layout::Recovery(dialog), cx)
     }
 
     pub(super) fn editor(&mut self, compact: bool, cx: &Context<PianoRoll>) -> Frame {
