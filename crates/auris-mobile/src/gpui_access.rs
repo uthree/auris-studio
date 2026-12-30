@@ -104,6 +104,7 @@ pub(super) struct Bridge {
     list: ScrollHandle,
     active_list: Rc<RefCell<ScrollHandle>>,
     tools: ScrollHandle,
+    mixer: ScrollHandle,
     token: i64,
     _listener: Task<()>,
     last: Rc<RefCell<String>>,
@@ -130,9 +131,10 @@ impl Bridge {
                         if bridge.token != token || view.settings_page != page {
                             return;
                         }
-                        if matches!(action, -6..=-1) {
+                        if matches!(action, -8..=-1) {
                             // Each scroll region owns a backward/forward pair.
                             let (scroll, horizontal) = match action {
+                                -7 | -8 => (bridge.mixer.clone(), false),
                                 -5 | -6 => (bridge.tools.clone(), true),
                                 -3 | -4 => (bridge.active_list.borrow().clone(), false),
                                 _ => (bridge.scroll.clone(), layout == Layout::CompactToolbar),
@@ -175,6 +177,7 @@ impl Bridge {
             list: Default::default(),
             active_list: Default::default(),
             tools: Default::default(),
+            mixer: Default::default(),
             actions: Default::default(),
             _listener: listener,
             last: Default::default(),
@@ -187,6 +190,7 @@ impl Bridge {
             list: self.list.clone(),
             active_list: self.active_list.clone(),
             tools: self.tools.clone(),
+            mixer: self.mixer.clone(),
             horizontal: self.layout == Layout::CompactToolbar,
             scroll: self.scroll.clone(),
             token: self.token,
@@ -225,6 +229,7 @@ pub(crate) struct Frame {
     list: ScrollHandle,
     active_list: Rc<RefCell<ScrollHandle>>,
     tools: ScrollHandle,
+    mixer: ScrollHandle,
     horizontal: bool,
     actions: Actions,
     visible: Actions,
@@ -246,6 +251,15 @@ impl Frame {
         Self {
             region: 2,
             scroll: self.tools.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// The mixer and arrangement rows can both be visible in split view.
+    pub(super) fn mixer(&self) -> Self {
+        Self {
+            region: 3,
+            scroll: self.mixer.clone(),
             ..self.clone()
         }
     }
@@ -348,6 +362,12 @@ impl Frame {
         handler: Option<Handler>,
     ) -> impl IntoElement + use<> {
         let region = self.region;
+        // Each pane has its own Undo and Redo peers in split view.
+        let id = if region == 3 && id < TEXT_BASE {
+            id + (1 << 28)
+        } else {
+            id
+        };
         let visible_actions = self.visible.clone();
         let nodes = self.nodes.clone();
         canvas(
@@ -388,6 +408,7 @@ impl Frame {
         let horizontal = self.horizontal;
         let list = self.active_list.clone();
         let tools = self.tools.clone();
+        let mixer = self.mixer.clone();
         let token = self.token;
         let last = self.last.clone();
         let nodes = self.nodes.clone();
@@ -412,7 +433,9 @@ impl Frame {
                     list_y > px(1.),
                     list_y + px(1.) < list.max_offset().y,
                     tools_x > px(1.),
-                    tools_x + px(1.) < tools.max_offset().x
+                    tools_x + px(1.) < tools.max_offset().x,
+                    -mixer.offset().y > px(1.),
+                    -mixer.offset().y + px(1.) < mixer.max_offset().y
                 ])
                 .to_string();
                 if *last.borrow() != data {

@@ -40,24 +40,29 @@ pub(super) fn add_bus_button(
     )
 }
 
-pub(super) fn output_button(editor: &Editor, track: TrackId, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn output_button(
+    nav: &super::Navigation,
+    editor: &Editor,
+    track: TrackId,
+    cx: &Context<PianoRoll>,
+) -> Div {
     let project = editor.project();
     let outputs = project.track(track).map_or(&[][..], |track| &track.outputs);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(Key::OutputShort.get(ui_language()))
-        .child(
-            button(
-                "mixer-output-picker",
-                output_summary(project, outputs, ui_language()),
-            )
-            .min_w_0()
-            .flex_1()
-            .truncate()
-            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Routing, cx))),
-        )
+    let summary = output_summary(project, outputs, ui_language());
+    let title = Key::OutputShort.get(ui_language());
+    div().flex().items_center().gap(px(8.)).child(title).child(
+        nav.bind(
+            button("mixer-output-picker", summary.clone())
+                .min_w_0()
+                .flex_1()
+                .truncate(),
+            Key::OutputShort as usize,
+            &format!("{title} · {summary}"),
+            false,
+            cx,
+            |view, cx| view.show_panel(Panel::Routing, cx),
+        ),
+    )
 }
 
 pub(super) fn routing_controls(

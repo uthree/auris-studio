@@ -43,6 +43,7 @@ fn strip_name(editor: &Editor, owner: Option<TrackId>) -> String {
 }
 
 pub(super) fn mixer_controls(
+    nav: &super::Navigation,
     editor: &Editor,
     master: bool,
     audio_active: bool,
@@ -58,130 +59,160 @@ pub(super) fn mixer_controls(
     let mute = strip.mute;
     let solo = strip.solo;
     let targets = [(gain, strip.gain_db), (pan, strip.pan)];
+    let switch = label(if master {
+        Key::MobileTrackMixer
+    } else {
+        Key::Master
+    });
     let toolbar = div()
         .flex()
         .flex_wrap()
         .gap(px(6.))
-        .child(
-            button(
-                "mixer-owner",
-                if master {
-                    label(Key::MobileTrackMixer)
-                } else {
-                    label(Key::Master)
-                },
-            )
-            .on_click(cx.listener(|view, _, _, cx| {
+        .child(nav.bind(
+            button("mixer-owner", switch),
+            Key::MobileTrackMixer as usize,
+            switch,
+            false,
+            cx,
+            |view, cx| {
                 view.master_mixer = !view.master_mixer;
                 view.parameter_preview = None;
                 cx.notify();
-            })),
-        )
-        .child(navigate(
-            "mixer-inserts",
+            },
+        ))
+        .child(nav.bind(
+            button("mixer-inserts", label(Key::Effects)),
+            Key::Effects as usize,
             label(Key::Effects),
-            Panel::Effects,
+            false,
+            cx,
+            |view, cx| view.show_panel(Panel::Effects, cx),
+        ))
+        .child(super::controls::editor_history_controls(
+            Some(nav),
+            Some(editor),
             cx,
         ))
-        .child(history_controls(cx))
         .child({
             let language = super::ui_language();
             let title = editor.balance_progress().map_or_else(
                 || Key::CmdBalanceLevels.get(language).to_string(),
                 |progress| format!("{} {:.0}%", Key::Cancel.get(language), 100. * progress),
             );
-            button("balance-mix", title).on_click(cx.listener(|view, _, _, cx| {
-                let Ok(editor) = &mut view.editor else { return };
-                let language = super::ui_language();
-                if editor.balance_progress().is_some() {
-                    editor.cancel_balance();
-                    view.message = Some(Key::BackgroundCommandCancelled.get(language).into());
-                } else if let Some((job, flag, progress)) = editor.begin_balance() {
-                    view.message = None;
-                    super::balance_ui::balance(
-                        cx,
-                        job,
-                        flag,
-                        progress,
-                        |view, flag| view.editor.as_mut().ok()?.audio_job_session(flag),
-                        |view, result, _| {
-                            let Ok(editor) = &mut view.editor else { return };
-                            editor.end_audio_job();
-                            let language = super::ui_language();
-                            view.message = Some(
-                                match result {
-                                    Ok(report) => super::balance_ui::summary(language, &report),
-                                    Err(auris_session::SessionError::StaleBalance) => {
-                                        Key::BackgroundCommandChanged.get(language).to_string()
+            nav.bind(
+                button("balance-mix", title.clone()),
+                Key::CmdBalanceLevels as usize,
+                &title,
+                false,
+                cx,
+                |view, cx| {
+                    let Ok(editor) = &mut view.editor else { return };
+                    let language = super::ui_language();
+                    if editor.balance_progress().is_some() {
+                        editor.cancel_balance();
+                        view.message = Some(Key::BackgroundCommandCancelled.get(language).into());
+                    } else if let Some((job, flag, progress)) = editor.begin_balance() {
+                        view.message = None;
+                        super::balance_ui::balance(
+                            cx,
+                            job,
+                            flag,
+                            progress,
+                            |view, flag| view.editor.as_mut().ok()?.audio_job_session(flag),
+                            |view, result, _| {
+                                let Ok(editor) = &mut view.editor else { return };
+                                editor.end_audio_job();
+                                let language = super::ui_language();
+                                view.message = Some(
+                                    match result {
+                                        Ok(report) => super::balance_ui::summary(language, &report),
+                                        Err(auris_session::SessionError::StaleBalance) => {
+                                            Key::BackgroundCommandChanged.get(language).to_string()
+                                        }
+                                        Err(error) => error.to_string(),
                                     }
-                                    Err(error) => error.to_string(),
-                                }
-                                .into(),
-                            );
-                        },
-                    );
-                } else {
-                    view.message = Some(label(Key::MobileAudioCheckBusy).into());
-                }
-                cx.notify();
-            }))
+                                    .into(),
+                                );
+                            },
+                        );
+                    } else {
+                        view.message = Some(label(Key::MobileAudioCheckBusy).into());
+                    }
+                    cx.notify();
+                },
+            )
         });
     #[cfg(target_os = "android")]
     let toolbar = toolbar
-        .child(navigate(
-            "mixer-graph",
+        .child(nav.bind(
+            button("mixer-graph", Panel::SignalFlow.label()),
+            (1 << 24) + Panel::SignalFlow as usize,
             Panel::SignalFlow.label(),
-            Panel::SignalFlow,
+            false,
             cx,
+            |view, cx| view.show_panel(Panel::SignalFlow, cx),
         ))
-        .child(super::routing::add_bus_button(None, cx));
+        .child(super::routing::add_bus_button(Some(&nav.frame), cx));
+    let name = strip_name(editor, owner);
+    let heading = div().child(name.clone());
+    #[cfg(target_os = "android")]
+    let heading = nav.frame.readable(heading, 0, name.clone());
     let controls = div()
         .flex()
         .flex_col()
         .gap(px(8.))
         .child(toolbar)
-        .child(strip_name(editor, owner))
+        .child(heading)
         .children(targets.map(|(target, value)| {
             let descriptor = Session::mixer_descriptor(target).expect("built-in mixer descriptor");
-            parameter_row(target, descriptor, value, preview, cx)
+            #[cfg(target_os = "android")]
+            let text = {
+                let lang = super::ui_language();
+                let displayed = preview
+                    .filter(|(active, _)| *active == target)
+                    .map_or(value, |(_, v)| v);
+                format!(
+                    "{} · {}",
+                    auris_i18n::audio::parameter(&descriptor.name, lang),
+                    super::param_widget::format_param(&descriptor, displayed, lang)
+                )
+            };
+            let row = parameter_row(target, descriptor, value, preview, cx);
+            #[cfg(target_os = "android")]
+            let row = nav
+                .frame
+                .readable(row, if target == gain { 1 } else { 2 }, text);
+            row
         }))
         .children(owner.map(|track| {
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(
-                    button("mute", label(Key::Mute))
-                        .bg(rgb(if mute {
+            div().flex().gap(px(6.)).children(
+                [
+                    ("mute", Key::Mute, mute, TrackSwitch::Mute),
+                    ("solo", Key::Solo, solo, TrackSwitch::Solo),
+                ]
+                .into_iter()
+                .map(|(id, key, active, switch)| {
+                    nav.bind(
+                        button(id, label(key)).bg(rgb(if active {
                             palette().selected
                         } else {
                             palette().raised
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(
-                                |editor| editor.toggle_track_switch(track, TrackSwitch::Mute),
-                                cx,
-                            )
                         })),
-                )
-                .child(
-                    button("solo", label(Key::Solo))
-                        .bg(rgb(if solo {
-                            palette().selected
-                        } else {
-                            palette().raised
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(
-                                |editor| editor.toggle_track_switch(track, TrackSwitch::Solo),
-                                cx,
-                            )
-                        })),
-                )
+                        key as usize,
+                        &format!("{} · {}", label(key), name),
+                        active,
+                        cx,
+                        move |view, cx| {
+                            view.edit(|editor| editor.toggle_track_switch(track, switch), cx)
+                        },
+                    )
+                }),
+            )
         }));
     #[cfg(target_os = "android")]
     let controls =
-        controls.children(owner.map(|track| super::routing::output_button(editor, track, cx)));
-    controls.child(meter(editor, owner, audio_active, cx))
+        controls.children(owner.map(|track| super::routing::output_button(nav, editor, track, cx)));
+    controls.child(meter(nav, editor, owner, audio_active, cx))
 }
 
 fn meter_look() -> MeterLook {
@@ -271,6 +302,7 @@ pub(super) fn track_faders(
 }
 
 fn meter(
+    nav: &super::Navigation,
     editor: &Editor,
     owner: Option<TrackId>,
     audio_active: bool,
@@ -283,15 +315,21 @@ fn meter(
         MeterReading::default()
     };
     level_meter(label(Key::MixerSignalLevel), reading, clipped).children(clipped.then(|| {
-        button("clear-clips", label(Key::ClearClipping))
-            .bg(rgb(0xe47472))
-            .text_color(rgb(0x17_1b_24))
-            .on_click(cx.listener(|view, _, _, cx| {
+        nav.bind(
+            button("clear-clips", label(Key::ClearClipping))
+                .bg(rgb(0xe47472))
+                .text_color(rgb(0x17_1b_24)),
+            Key::ClearClipping as usize,
+            label(Key::ClearClipping),
+            false,
+            cx,
+            |view, cx| {
                 if let Ok(editor) = &mut view.editor {
                     editor.clear_meter_clips();
                     cx.notify();
                 }
-            }))
+            },
+        )
     }))
 }
 

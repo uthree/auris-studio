@@ -459,15 +459,20 @@ impl PianoRoll {
             )
             .overflow_y_scroll();
         #[cfg(target_os = "android")]
-        let tracks = (self.panel == Panel::Tracks).then(|| super::Navigation {
-            frame: nav.frame.list_frame(),
-        });
+        let scrolling =
+            matches!(self.panel, Panel::Tracks | Panel::Mixer).then(|| super::Navigation {
+                frame: if self.panel == Panel::Mixer {
+                    nav.frame.mixer()
+                } else {
+                    nav.frame.list_frame()
+                },
+            });
         #[cfg(target_os = "android")]
-        let content = content.when_some(tracks.as_ref(), |list, nav| {
+        let content = content.when_some(scrolling.as_ref(), |list, nav| {
             list.track_scroll(&nav.frame.scroll)
         });
         #[cfg(target_os = "android")]
-        let nav = tracks.as_ref().unwrap_or(nav);
+        let nav = scrolling.as_ref().unwrap_or(nav);
         #[cfg(target_os = "android")]
         if self.panel == Panel::SoundFonts
             && let Ok(editor) = &self.editor
@@ -753,6 +758,7 @@ impl PianoRoll {
                 }
             }
             Panel::Mixer => content.child(mixer_controls(
+                nav,
                 editor,
                 self.master_mixer,
                 self.audio.active(),
