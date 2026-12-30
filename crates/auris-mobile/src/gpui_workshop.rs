@@ -55,6 +55,18 @@ fn t(key: Key) -> &'static str {
     key.get(ui_language())
 }
 
+/// Use the same plain text for selection and accessibility.
+fn workshop_transcript_line(message: &auris_session::workshop::Message) -> (&'static str, String) {
+    if message.user {
+        (t(Key::AgentTranscriptYou), message.text.clone())
+    } else {
+        (
+            t(Key::AgentTranscriptAgent),
+            crate::agent_markdown::plain(&message.text),
+        )
+    }
+}
+
 /// Only host stage names and counts belong in the system notification.
 fn generation_status(progress: &CompositionProgress) -> String {
     let lang = ui_language();
@@ -268,9 +280,16 @@ impl State {
     }
 }
 
-pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
-    button("open-workshop", t(Key::WorkshopTitle))
-        .on_click(cx.listener(|view, _, _, cx| view.open_workshop(cx)))
+pub(crate) fn workshop_button(access: Option<&Frame>, cx: &Context<PianoRoll>) -> Stateful<Div> {
+    control(
+        access,
+        button("open-workshop", t(Key::WorkshopTitle)),
+        Key::WorkshopTitle as usize,
+        t(Key::WorkshopTitle).to_owned(),
+        false,
+        cx,
+        |view, cx| view.open_workshop(cx),
+    )
 }
 
 impl PianoRoll {
@@ -1013,20 +1032,25 @@ impl PianoRoll {
         let state = &self.workshop;
         let row = || div().flex().flex_wrap().gap(px(6.)).flex_shrink_0();
         let mut header = row()
-            .child(
+            .child(control(
+                Some(access),
                 button(
                     "exit-workshop",
                     auris_i18n::Key::WorkshopBack.get(ui_language()),
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
+                ),
+                (1 << 21) + Key::WorkshopBack as usize,
+                t(Key::WorkshopBack).to_owned(),
+                false,
+                cx,
+                |view, cx| {
                     view.back_from_workshop();
                     cx.notify();
-                })),
-            )
+                },
+            ))
             .child(t(Key::WorkshopTitle));
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(6.));
         if state.choosing_model
-            && let Some(picker) = self.workshop_model_picker(cx)
+            && let Some(picker) = self.workshop_model_picker(&access.list_frame(), cx)
         {
             // The shared picker already provides navigation back to this conversation.
             return frame.child(picker);
@@ -1038,11 +1062,17 @@ impl PianoRoll {
         }
         header = header.children(self.agent.cloud_notice());
         if self.startup_open && !state.pending() {
-            header = header.child(button("workshop-connection", t(Key::Settings)).on_click(
-                cx.listener(|view, _, _, cx| {
+            header = header.child(control(
+                Some(access),
+                button("workshop-connection", t(Key::Settings)),
+                (1 << 21) + Key::Settings as usize,
+                format!("{} · {}", t(Key::Settings), t(Key::VoiceSetupConnection)),
+                false,
+                cx,
+                |view, cx| {
                     view.workshop.show_connection = true;
                     cx.notify();
-                }),
+                },
             ));
         }
         if let Some(name) = &state.saved {
@@ -1167,12 +1197,18 @@ impl PianoRoll {
         if let Some((thread, entries)) = &state.references.songs
             && thread == &doc.thread_id
         {
+            let songs = access.list_frame();
             return frame
                 .child(header)
-                .child(t(Key::WorkshopAttachProjectHint))
+                .child(Frame::attachment_notice(
+                    Some(access),
+                    1,
+                    t(Key::WorkshopAttachProjectHint),
+                ))
                 .child(
                     div()
                         .id("workshop-songs")
+                        .track_scroll(&songs.scroll)
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -1180,38 +1216,57 @@ impl PianoRoll {
                         .overflow_y_scroll()
                         .gap(px(6.))
                         .when(entries.is_empty(), |list| {
-                            list.child(t(Key::MobileNoProjects))
+                            list.child(songs.status(Key::MobileNoProjects))
                         })
                         .children(entries.iter().enumerate().map(|(idx, entry)| {
-                            button(("workshop-song", idx), "")
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_ellipsis()
-                                        .child(entry.name().to_owned()),
-                                )
-                                .flex_shrink_0()
-                                .min_h(px(44.))
-                                .on_click(cx.listener(move |v, _, _, cx| {
+                            control(
+                                Some(&songs),
+                                button(("workshop-song", idx), "")
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis()
+                                            .child(entry.name().to_owned()),
+                                    )
+                                    .flex_shrink_0()
+                                    .min_h(px(44.)),
+                                (1 << 20) + idx,
+                                entry.name().to_owned(),
+                                false,
+                                cx,
+                                move |v, cx| {
                                     v.attach_workshop_song(idx);
                                     cx.notify();
-                                }))
+                                },
+                            )
                         })),
                 );
         }
         if !pending {
-            header = header.child(button("workshop-new", t(Key::WorkshopNewThread)).on_click(
-                cx.listener(|v, _, _, cx| {
+            header = header.child(control(
+                Some(access),
+                button("workshop-new", t(Key::WorkshopNewThread)),
+                (1 << 21) + Key::WorkshopNewThread as usize,
+                t(Key::WorkshopNewThread).to_owned(),
+                false,
+                cx,
+                |v, cx| {
                     v.stop_workshop_audio();
                     v.close_agent_file_preview();
                     v.workshop.send(Ok(Command::NewThread));
                     cx.notify();
-                }),
+                },
             ));
             if s.planning || !s.progress.is_empty() {
-                header = header.child(button("workshop-stop", t(Key::WorkshopCancel)).on_click(
-                    cx.listener(|v, _, _, cx| {
+                header = header.child(control(
+                    Some(access),
+                    button("workshop-stop", t(Key::WorkshopCancel)),
+                    (1 << 21) + Key::WorkshopCancel as usize,
+                    t(Key::WorkshopCancel).to_owned(),
+                    false,
+                    cx,
+                    |v, cx| {
                         if let Some(s) = &v.workshop.snapshot
                             && let Some(queue) = v.workshop.queues.get_mut(&s.document.thread_id)
                         {
@@ -1219,7 +1274,7 @@ impl PianoRoll {
                         }
                         v.workshop.send(Ok(Command::Stop(None)));
                         cx.notify();
-                    }),
+                    },
                 ));
             }
             {
@@ -1250,12 +1305,18 @@ impl PianoRoll {
             }
         }
         if state.listening.is_some() || state.preparing.is_some() {
-            header = header.child(button("stop-workshop-audio", t(Key::AgentStop)).on_click(
-                cx.listener(|v, _, _, cx| {
+            header = header.child(control(
+                Some(access),
+                button("stop-workshop-audio", t(Key::AgentStop)),
+                (1 << 21) + Key::AgentStop as usize,
+                t(Key::AgentStop).to_owned(),
+                false,
+                cx,
+                |v, cx| {
                     v.stop_workshop_audio();
                     v.close_agent_file_preview();
                     cx.notify();
-                }),
+                },
             ));
         }
         let reading = access.scrolling(&state.scroll);
@@ -1271,29 +1332,34 @@ impl PianoRoll {
             .children(self.workshop_files(&reading, doc, pending, cx));
         let idle = !pending && !s.planning && s.progress.is_empty();
         if idle && self.agent.can_switch_conversation() && !state.show_memory {
-            body = body.child(
-                crate::gpui_agent::model_row("workshop-model", self.agent.workshop_profile_label())
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if view.workshop.pending()
-                            || !view.agent.can_switch_conversation()
-                            || view
-                                .workshop
-                                .snapshot
-                                .as_ref()
-                                .is_none_or(|s| s.planning || !s.progress.is_empty())
-                        {
-                            return;
+            body = body.child(control(
+                Some(&reading),
+                crate::gpui_agent::model_row("workshop-model", self.agent.workshop_profile_label()),
+                1 << 21,
+                self.agent.workshop_profile_label(),
+                false,
+                cx,
+                |view, cx| {
+                    if view.workshop.pending()
+                        || !view.agent.can_switch_conversation()
+                        || view
+                            .workshop
+                            .snapshot
+                            .as_ref()
+                            .is_none_or(|s| s.planning || !s.progress.is_empty())
+                    {
+                        return;
+                    }
+                    match view.agent.workshop_control("/model") {
+                        Ok(_) => {
+                            view.workshop.choosing_model = view.agent.workshop_models_open();
+                            view.watch_agent_if_needed(cx);
                         }
-                        match view.agent.workshop_control("/model") {
-                            Ok(_) => {
-                                view.workshop.choosing_model = view.agent.workshop_models_open();
-                                view.watch_agent_if_needed(cx);
-                            }
-                            Err(error) => view.workshop.error = Some(error),
-                        }
-                        cx.notify();
-                    })),
-            );
+                        Err(error) => view.workshop.error = Some(error),
+                    }
+                    cx.notify();
+                },
+            ));
         }
         if s.planning {
             header = header.child(activity(Key::WorkshopPlanning));
@@ -1302,12 +1368,22 @@ impl PianoRoll {
             body = body.child(
                 super::workshop_ui::greeting(
                     px(5.),
-                    |key| div().text_size(crate::gpui::rems(18. / 16.)).child(t(key)),
                     |key| {
-                        div()
-                            .text_size(crate::gpui::rems(13. / 16.))
-                            .text_color(rgb(palette().muted))
-                            .child(t(key))
+                        reading.readable(
+                            div().text_size(crate::gpui::rems(18. / 16.)).child(t(key)),
+                            6,
+                            t(key).to_owned(),
+                        )
+                    },
+                    |key| {
+                        reading.readable(
+                            div()
+                                .text_size(crate::gpui::rems(13. / 16.))
+                                .text_color(rgb(palette().muted))
+                                .child(t(key)),
+                            7,
+                            t(key).to_owned(),
+                        )
                     },
                 )
                 .flex_shrink_0()
@@ -1318,73 +1394,83 @@ impl PianoRoll {
         }
         if idle && !doc.rounds.is_empty() {
             let thread = doc.thread_id.clone();
-            body = body.child(
+            body = body.child(control(
+                Some(&reading),
                 button("workshop-more", t(Key::WorkshopMoreCandidates))
                     .h_auto()
                     .block()
                     .min_h(px(44.))
                     .py_2()
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let state = &mut v.workshop;
-                        let Some(snapshot) = &state.snapshot else {
-                            return;
-                        };
-                        let doc = &snapshot.document;
-                        if state.pending()
-                            || snapshot.planning
-                            || !snapshot.progress.is_empty()
-                            || doc.thread_id != thread
-                        {
-                            return;
-                        }
-                        let mut draft = doc.draft.clone();
-                        if let Some(prefix) = super::workshop_ui::more_candidates_prefix(
-                            &draft,
-                            t(Key::WorkshopMoreCandidatesRequest),
-                        ) {
-                            draft.insert_str(0, &prefix);
-                        }
-                        let thread = thread.clone();
-                        v.request_text_with_mode(
-                            Key::WorkshopMoreCandidates,
-                            &draft,
-                            true,
-                            move |v, text, cx| {
-                                let state = &mut v.workshop;
-                                let Some(snapshot) = &state.snapshot else {
-                                    return;
-                                };
-                                if !state.open
-                                    || state.pending()
-                                    || snapshot.document.thread_id != thread
-                                    || snapshot.planning
-                                    || !snapshot.progress.is_empty()
-                                {
-                                    return;
-                                }
-                                let files = snapshot.document.draft_attachments.clone();
-                                state.send(Ok(Command::ThreadDraft(thread, text.into(), files)));
-                                cx.notify();
-                            },
-                            cx,
-                        );
-                    })),
-            );
+                    .flex_shrink_0(),
+                (1 << 21) + Key::WorkshopMoreCandidates as usize,
+                t(Key::WorkshopMoreCandidates).to_owned(),
+                false,
+                cx,
+                move |v, cx| {
+                    let state = &mut v.workshop;
+                    let Some(snapshot) = &state.snapshot else {
+                        return;
+                    };
+                    let doc = &snapshot.document;
+                    if state.pending()
+                        || snapshot.planning
+                        || !snapshot.progress.is_empty()
+                        || doc.thread_id != thread
+                    {
+                        return;
+                    }
+                    let mut draft = doc.draft.clone();
+                    if let Some(prefix) = super::workshop_ui::more_candidates_prefix(
+                        &draft,
+                        t(Key::WorkshopMoreCandidatesRequest),
+                    ) {
+                        draft.insert_str(0, &prefix);
+                    }
+                    let thread = thread.clone();
+                    v.request_text_with_mode(
+                        Key::WorkshopMoreCandidates,
+                        &draft,
+                        true,
+                        move |v, text, cx| {
+                            let state = &mut v.workshop;
+                            let Some(snapshot) = &state.snapshot else {
+                                return;
+                            };
+                            if !state.open
+                                || state.pending()
+                                || snapshot.document.thread_id != thread
+                                || snapshot.planning
+                                || !snapshot.progress.is_empty()
+                            {
+                                return;
+                            }
+                            let files = snapshot.document.draft_attachments.clone();
+                            state.send(Ok(Command::ThreadDraft(thread, text.into(), files)));
+                            cx.notify();
+                        },
+                        cx,
+                    );
+                },
+            ));
         }
         if let Some(help) = &state.help {
             body = body.child(div().flex_shrink_0().child(help.clone()));
         }
-        body = body.child(
+        body = body.child(control(
+            Some(&reading),
             button("workshop-history", t(Key::WorkshopMemoryView))
                 .min_h(px(44.))
-                .flex_shrink_0()
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.workshop.show_memory ^= true;
-                    v.workshop.confirm_forget = false;
-                    cx.notify();
-                })),
-        );
+                .flex_shrink_0(),
+            (1 << 21) + Key::WorkshopMemoryView as usize,
+            t(Key::WorkshopMemoryView).to_owned(),
+            state.show_memory,
+            cx,
+            |v, cx| {
+                v.workshop.show_memory ^= true;
+                v.workshop.confirm_forget = false;
+                cx.notify();
+            },
+        ));
         if state.show_memory {
             let enabled = s.preferences.enabled;
             let toggle = button(
@@ -1525,16 +1611,25 @@ impl PianoRoll {
             let id = thread.id.clone();
             let title = thread_title(thread, t(Key::WorkshopUntitledThread));
             let active = id == doc.thread_id;
-            let mut item = button(("workshop-thread", i), title);
+            let mut item = button(("workshop-thread", i), title.clone());
             if active {
-                item = item.bg(rgb(palette().selected));
+                item =
+                    reading.read_only(item.bg(rgb(palette().selected)), (1 << 25) + i, title, true);
             } else if !pending {
-                item = item.on_click(cx.listener(move |v, _, _, cx| {
-                    v.stop_workshop_audio();
-                    v.close_agent_file_preview();
-                    v.workshop.send(Ok(Command::OpenThread(id.clone())));
-                    cx.notify();
-                }));
+                item = control(
+                    Some(&reading),
+                    item,
+                    (1 << 19) + i,
+                    title,
+                    false,
+                    cx,
+                    move |v, cx| {
+                        v.stop_workshop_audio();
+                        v.close_agent_file_preview();
+                        v.workshop.send(Ok(Command::OpenThread(id.clone())));
+                        cx.notify();
+                    },
+                );
             }
             let mut line = row().child(item);
             if !pending {
@@ -1653,56 +1748,60 @@ impl PianoRoll {
         }
         if !doc.messages.is_empty() {
             let thread = doc.thread_id.clone();
-            body = body.child(
-                button("workshop-select-text", t(Key::AgentSelectText))
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let state = &mut view.workshop;
-                        let Some(doc) = state
-                            .snapshot
-                            .as_ref()
-                            .map(|s| &s.document)
-                            .filter(|doc| doc.thread_id == thread)
-                        else {
-                            return;
-                        };
-                        let mut text = String::new();
-                        for message in &doc.messages {
-                            if !text.is_empty() {
-                                text.push_str("\n\n");
-                            }
-                            if message.user {
-                                text.push_str(t(Key::AgentTranscriptYou));
-                                text.push('\n');
-                                text.push_str(&message.text);
-                            } else {
-                                text.push_str(t(Key::AgentTranscriptAgent));
-                                text.push('\n');
-                                text.push_str(&crate::agent_markdown::plain(&message.text));
-                            }
+            body = body.child(control(
+                Some(&reading),
+                button("workshop-select-text", t(Key::AgentSelectText)).flex_shrink_0(),
+                (1 << 21) + Key::AgentSelectText as usize,
+                t(Key::AgentSelectText).to_owned(),
+                false,
+                cx,
+                move |view, cx| {
+                    let state = &mut view.workshop;
+                    let Some(doc) = state
+                        .snapshot
+                        .as_ref()
+                        .map(|s| &s.document)
+                        .filter(|doc| doc.thread_id == thread)
+                    else {
+                        return;
+                    };
+                    let mut text = String::new();
+                    for message in &doc.messages {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
                         }
-                        if let Err(error) = crate::gpui_android::select_text(&text) {
-                            state.error = Some(error);
-                            cx.notify();
-                        }
-                    })),
-            );
+                        let (role, line) = workshop_transcript_line(message);
+                        text.push_str(role);
+                        text.push('\n');
+                        text.push_str(&line);
+                    }
+                    if let Err(error) = crate::gpui_android::select_text(&text) {
+                        state.error = Some(error);
+                        cx.notify();
+                    }
+                },
+            ));
         }
         for (index, message) in doc.messages.iter().enumerate() {
+            let (role, text) = workshop_transcript_line(message);
             body = body.child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(6.))
-                    .bg(rgb(if message.user {
-                        palette().soft
-                    } else {
-                        palette().surface
-                    }))
-                    .child(crate::agent_messages::workshop_message(
-                        ("song-workshop-message", index),
-                        message.user,
-                        message.text.clone(),
-                    )),
+                reading.readable(
+                    div()
+                        .flex_shrink_0()
+                        .p(px(6.))
+                        .bg(rgb(if message.user {
+                            palette().soft
+                        } else {
+                            palette().surface
+                        }))
+                        .child(crate::agent_messages::workshop_message(
+                            ("song-workshop-message", index),
+                            message.user,
+                            message.text.clone(),
+                        )),
+                    16 + index,
+                    format!("{role} · {text}"),
+                ),
             );
             if !message.user
                 && let Some(card) = &message.choices

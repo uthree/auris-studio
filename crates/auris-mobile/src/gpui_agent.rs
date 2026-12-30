@@ -3169,12 +3169,13 @@ impl PianoRoll {
 
     pub(crate) fn workshop_model_picker(
         &self,
+        access: &Frame,
         cx: &Context<Self>,
     ) -> Option<crate::gpui::AnyElement> {
-        self.agent
-            .models
-            .as_ref()
-            .map(|picker| self.model_picker(None, picker, cx).into_any_element())
+        self.agent.models.as_ref().map(|picker| {
+            self.model_picker(Some(access), picker, cx)
+                .into_any_element()
+        })
     }
 
     fn agent_mode_buttons(&self, access: Option<&Frame>, cx: &Context<Self>) -> crate::gpui::Div {
@@ -3967,7 +3968,8 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
-        if let Some(page) = self.connection_overlay(None, cx) {
+        let settings_frame = access.map(Frame::list_frame);
+        if let Some(page) = self.connection_overlay(settings_frame.as_ref(), cx) {
             return frame.child(page);
         }
         if self.agent.showing_help && !self.agent.busy {
@@ -3994,35 +3996,44 @@ impl PianoRoll {
                 );
         }
         if self.agent.showing_rules && !self.agent.busy {
-            let rows = self.agent_settings_rows(None, cx);
+            let rows = self.agent_settings_rows(settings_frame.as_ref(), cx);
             return frame
-                .child(div().flex().flex_wrap().gap(px(6.)).child(
-                    button("agent-compact", Key::AgentCompact.get(ui_language())).on_click(
-                        cx.listener(|view, _, _, cx| {
-                            if view.agent.busy || !view.agent.can_compose() {
-                                return;
-                            }
-                            if let Err(error) = view.agent.settings.check_ready() {
-                                view.agent.status = Some(error);
-                                cx.notify();
-                                return;
-                            }
-                            view.agent.showing_rules = false;
-                            view.agent.queue_paused = true;
-                            view.agent_operation(Operation::Compact, cx);
-                        }),
-                    ),
-                ))
-                .child(
+                .child(div().flex().flex_wrap().gap(px(6.)).child(control(
+                    access,
+                    button("agent-compact", Key::AgentCompact.get(ui_language())),
+                    (1 << 18) + Key::AgentCompact as usize,
+                    Key::AgentCompact.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
+                        if view.agent.busy || !view.agent.can_compose() {
+                            return;
+                        }
+                        if let Err(error) = view.agent.settings.check_ready() {
+                            view.agent.status = Some(error);
+                            cx.notify();
+                            return;
+                        }
+                        view.agent.showing_rules = false;
+                        view.agent.queue_paused = true;
+                        view.agent_operation(Operation::Compact, cx);
+                    },
+                )))
+                .child(control(
+                    access,
                     button(
                         "agent-rules-back",
                         Key::AgentBackToConversation.get(ui_language()),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    ),
+                    (1 << 18) + Key::AgentBackToConversation as usize,
+                    Key::AgentBackToConversation.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
                         view.agent.showing_rules = false;
                         cx.notify();
-                    })),
-                )
+                    },
+                ))
                 .children(self.agent.status_text())
                 .child(rows);
         }
@@ -4033,31 +4044,40 @@ impl PianoRoll {
             .gap(px(4.))
             .child(
                 self.connection_controls(
-                    None,
+                    access,
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
                         .when(!self.startup_open, |row| {
-                            row.child(super::gpui_roll::workshop_button(cx))
+                            row.child(super::gpui_roll::workshop_button(access, cx))
                         })
-                        .child(self.effort_button(None, cx))
-                        .child(
-                            button("agent-permissions", Key::Settings.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    if !view.agent.busy && view.agent.can_manage_queue() {
-                                        view.agent.choosing_mode = false;
-                                        view.agent.choosing_provider = false;
-                                        view.agent.choosing_effort = false;
-                                        view.agent.expanded_tool_limit = None;
-                                        view.agent.configured_rules_only = false;
-                                        view.agent.showing_rules = true;
-                                        cx.notify();
-                                    }
-                                }),
+                        .child(self.effort_button(access, cx))
+                        .child(control(
+                            access,
+                            button("agent-permissions", Key::Settings.get(ui_language())),
+                            (1 << 18) + Key::Settings as usize,
+                            format!(
+                                "{} · {}",
+                                Key::Settings.get(ui_language()),
+                                Key::AgentPanel.get(ui_language())
                             ),
-                        )
-                        .child(
+                            false,
+                            cx,
+                            |view, cx| {
+                                if !view.agent.busy && view.agent.can_manage_queue() {
+                                    view.agent.choosing_mode = false;
+                                    view.agent.choosing_provider = false;
+                                    view.agent.choosing_effort = false;
+                                    view.agent.expanded_tool_limit = None;
+                                    view.agent.configured_rules_only = false;
+                                    view.agent.showing_rules = true;
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(control(
+                            access,
                             button(
                                 "agent-mode",
                                 format!(
@@ -4066,26 +4086,35 @@ impl PianoRoll {
                                     agent_approval::mode_key(self.agent.turn_policy().mode)
                                         .get(ui_language())
                                 ),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
+                            ),
+                            (1 << 18) + Key::AgentApprovalMode as usize,
+                            format!(
+                                "{} · {}",
+                                Key::AgentApprovalMode.get(ui_language()),
+                                agent_approval::mode_key(self.agent.turn_policy().mode)
+                                    .get(ui_language())
+                            ),
+                            false,
+                            cx,
+                            |view, cx| {
                                 if !view.agent.busy && view.agent.can_manage_queue() {
                                     view.agent.choosing_provider = false;
                                     view.agent.choosing_effort = false;
                                     view.agent.choosing_mode = !view.agent.choosing_mode;
                                     cx.notify();
                                 }
-                            })),
-                        ),
+                            },
+                        )),
                     cx,
                 ),
             )
             .children(self.agent.cloud_notice())
-            .children(self.effort_panel(None, cx))
+            .children(self.effort_panel(access, cx))
             .children(
                 (self.agent.choosing_mode && !self.agent.busy)
-                    .then(|| self.agent_mode_buttons(None, cx)),
+                    .then(|| self.agent_mode_buttons(access, cx)),
             )
-            .children(self.provider_choices(None, cx));
+            .children(self.provider_choices(access, cx));
         if self.startup_open {
             return frame.children(self.agent.status_text()).child(setup);
         }
