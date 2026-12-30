@@ -65,6 +65,7 @@ pub(super) struct ArrangementState {
     pinch: Option<super::track_viewport::Pinch>,
     center_requested: bool,
     rows: crate::gpui::ScrollHandle,
+    arrangement_scroll: crate::gpui::ScrollHandle,
     swipe: Option<(Point<Pixels>, Pixels, Range)>,
     #[cfg(target_os = "android")]
     pub(super) input_picker: Option<TrackId>,
@@ -927,11 +928,14 @@ impl PianoRoll {
             .captions
             .unwrap_or(track_view && !editor.project().lyrics.is_empty());
         #[cfg(target_os = "android")]
-        let strip = super::Navigation {
-            frame: nav.frame.tools(),
+        // Outside Tracks the toolbar and lanes scroll together, including in split view.
+        let tools = &super::Navigation {
+            frame: if track_view {
+                nav.frame.tools()
+            } else {
+                nav.frame.scrolling(&state.arrangement_scroll)
+            },
         };
-        #[cfg(target_os = "android")]
-        let tools = if track_view { &strip } else { nav };
         #[cfg(not(target_os = "android"))]
         let tools = nav;
         #[cfg(target_os = "android")]
@@ -1219,7 +1223,11 @@ impl PianoRoll {
             .collect();
         #[cfg(target_os = "android")]
         let rows = &super::Navigation {
-            frame: nav.frame.scrolling(&state.rows),
+            frame: if track_view {
+                nav.frame.scrolling(&state.rows)
+            } else {
+                tools.frame.clone()
+            },
         };
         #[cfg(not(target_os = "android"))]
         let rows = nav;
@@ -2081,6 +2089,7 @@ impl PianoRoll {
         let placing = false;
         let content = div()
             .id("arrangement-view")
+            .track_scroll(&state.arrangement_scroll)
             .flex()
             .flex_col()
             .flex_1()

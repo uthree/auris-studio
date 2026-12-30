@@ -1,6 +1,7 @@
 package org.auris.studio.gpui;
 
 import android.Manifest;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
@@ -1980,6 +1981,7 @@ public final class SketchActivity extends NativeActivity {
     private long backTarget;
     private Object backCallback;
     private static native void activateAccessibleControl(long token, int action);
+    private static native void adjustAccessibleControl(long token, int action, float value);
     private long accessTokenForScreen;
     private FrameLayout accessLayer;
 
@@ -1991,6 +1993,8 @@ public final class SketchActivity extends NativeActivity {
 
         final boolean textOnly;
         int scrollRegion;
+        boolean slider;
+        float minimum, maximum, current, step;
         boolean canScrollUp, canScrollDown;
 
         AccessiblePeer(long token, int action, boolean textOnly, boolean live) {
@@ -2011,12 +2015,21 @@ public final class SketchActivity extends NativeActivity {
         }
 
         @Override public CharSequence getAccessibilityClassName() {
+            if (slider) return android.widget.SeekBar.class.getName();
             return textOnly ? android.widget.TextView.class.getName() : Button.class.getName();
         }
 
         @Override public void onInitializeAccessibilityNodeInfo(
                 android.view.accessibility.AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
+            if (slider) {
+                info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
+                        AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, minimum, maximum, current));
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+                if (current > minimum) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                if (current < maximum) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                return;
+            }
             info.setScrollable(canScrollUp || canScrollDown);
             if (canScrollUp) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
             if (canScrollDown) info.addAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
@@ -2024,6 +2037,20 @@ public final class SketchActivity extends NativeActivity {
 
         @Override public boolean performAccessibilityAction(int id, Bundle args) {
             if (accessTokenForScreen != token || accessLayer == null || !isShown()) return false;
+            if (slider) {
+                float next;
+                if (id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) next = current + step;
+                else if (id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) next = current - step;
+                else if (id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId()) {
+                    if (args == null) return false;
+                    next = args.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, Float.NaN);
+                } else return super.performAccessibilityAction(id, args);
+                if (!Float.isFinite(next)) return false;
+                next = Math.max(minimum, Math.min(maximum, next));
+                if (next == current) return false;
+                adjustAccessibleControl(token, action, next);
+                return true;
+            }
             if (canScrollUp && id == android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
                 activateAccessibleControl(token, -1 - 2 * scrollRegion);
                 return true;
@@ -2095,6 +2122,14 @@ public final class SketchActivity extends NativeActivity {
                         accessLayer.addView(peer, Math.min(i, accessLayer.getChildCount()));
                     }
                     peer.scrollRegion = node.getInt(9);
+                    org.json.JSONArray range = node.optJSONArray(10);
+                    peer.slider = range != null;
+                    if (peer.slider) {
+                        peer.minimum = (float)range.getDouble(0);
+                        peer.maximum = (float)range.getDouble(1);
+                        peer.current = (float)range.getDouble(2);
+                        peer.step = (float)range.getDouble(3);
+                    }
                     // Frame slot 2 contains the nodes, between the primary and nested limits.
                     int limits = peer.scrollRegion == 0 ? 0 : 1 + 2 * peer.scrollRegion;
                     boolean up = frame.getBoolean(limits);

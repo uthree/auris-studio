@@ -17,8 +17,8 @@ use std::{
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
 static ACTION: LazyLock<(
-    async_channel::Sender<(i64, i32)>,
-    async_channel::Receiver<(i64, i32)>,
+    async_channel::Sender<(i64, i32, Option<f32>)>,
+    async_channel::Receiver<(i64, i32, Option<f32>)>,
 )> = LazyLock::new(async_channel::unbounded);
 
 #[unsafe(no_mangle)]
@@ -28,7 +28,20 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_activateAccessibleC
     token: i64,
     action: i32,
 ) {
-    let _ = ACTION.0.try_send((token, action));
+    let _ = ACTION.0.try_send((token, action, None));
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_adjustAccessibleControl(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    token: i64,
+    action: i32,
+    value: f32,
+) {
+    if action >= 0 && value.is_finite() {
+        let _ = ACTION.0.try_send((token, action, Some(value)));
+    }
 }
 
 #[derive(Default)]
@@ -94,7 +107,15 @@ impl State {
 }
 
 type Handler = Rc<dyn Fn(&mut PianoRoll, &mut Context<PianoRoll>)>;
-type Actions = Rc<RefCell<std::collections::HashMap<usize, Handler>>>;
+#[derive(Clone)]
+enum Action {
+    Press(Handler),
+    Adjust {
+        range: [f32; 4],
+        run: Rc<dyn Fn(&mut PianoRoll, f32, &mut Context<PianoRoll>)>,
+    },
+}
+type Actions = Rc<RefCell<std::collections::HashMap<usize, Action>>>;
 
 pub(super) struct Bridge {
     layout: Layout,
@@ -119,7 +140,7 @@ impl Bridge {
     ) -> Self {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         let listener = cx.spawn(async move |view, cx| {
-            while let Ok((source, action)) = ACTION.1.recv().await {
+            while let Ok((source, action, value)) = ACTION.1.recv().await {
                 if source != token {
                     continue;
                 }
@@ -154,7 +175,17 @@ impl Bridge {
                             if let Some(run) = handler {
                                 // Wait for a fresh paint before accepting another form action.
                                 bridge.actions.borrow_mut().clear();
-                                run(view, cx);
+                                match (run, value) {
+                                    (Action::Press(run), None) => run(view, cx),
+                                    (
+                                        Action::Adjust {
+                                            range: [min, max, ..],
+                                            run,
+                                        },
+                                        Some(value),
+                                    ) => run(view, value.clamp(min, max), cx),
+                                    _ => {}
+                                }
                                 cx.notify();
                             } else if let Some(page) = page {
                                 view.settings_access_action(page, action as usize, cx);
@@ -345,7 +376,7 @@ impl Frame {
     ) -> Stateful<Div> {
         button
             .relative()
-            .child(self.marker(id, label, selected, handler))
+            .child(self.marker(id, label, selected, handler.map(Action::Press)))
     }
 
     /// Expose visible text without adding a touch target or a live announcement.
@@ -354,12 +385,33 @@ impl Frame {
         element.relative().child(self.marker(id, text, false, None))
     }
 
+    /// A non-clickable native SeekBar overlays the same bounds as the GPUI row.
+    pub(super) fn slider(
+        &self,
+        element: Div,
+        index: usize,
+        text: String,
+        range: [f32; 4],
+        run: impl Fn(&mut PianoRoll, f32, &mut Context<PianoRoll>) + 'static,
+    ) -> Div {
+        let id = TEXT_BASE + (1 << 27) + index;
+        element.relative().child(self.marker(
+            id,
+            text,
+            false,
+            Some(Action::Adjust {
+                range,
+                run: Rc::new(run),
+            }),
+        ))
+    }
+
     fn marker(
         &self,
         id: usize,
         label: String,
         selected: bool,
-        handler: Option<Handler>,
+        handler: Option<Action>,
     ) -> impl IntoElement + use<> {
         let region = self.region;
         // Each pane has its own Undo and Redo peers in split view.
@@ -380,6 +432,10 @@ impl Frame {
                 if let Some(run) = &handler {
                     visible_actions.borrow_mut().insert(id, run.clone());
                 }
+                let range = match &handler {
+                    Some(Action::Adjust { range, .. }) => Some(*range),
+                    _ => None,
+                };
                 let physical =
                     |n: crate::gpui::Pixels| (f32::from(n) * window.scale_factor()).round() as i32;
                 nodes.borrow_mut().push(serde_json::json!([
@@ -392,7 +448,8 @@ impl Frame {
                     selected,
                     id >= TEXT_BASE,
                     id == MESSAGE || id == CHECK,
-                    region
+                    region,
+                    range
                 ]));
             },
         )

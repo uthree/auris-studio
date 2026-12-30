@@ -166,22 +166,44 @@ pub(super) fn mixer_controls(
         .children(targets.map(|(target, value)| {
             let descriptor = Session::mixer_descriptor(target).expect("built-in mixer descriptor");
             #[cfg(target_os = "android")]
-            let text = {
+            let (text, range) = {
                 let lang = super::ui_language();
                 let displayed = preview
                     .filter(|(active, _)| *active == target)
                     .map_or(value, |(_, v)| v);
-                format!(
-                    "{} · {}",
-                    auris_i18n::audio::parameter(&descriptor.name, lang),
-                    super::param_widget::format_param(&descriptor, displayed, lang)
+                (
+                    format!(
+                        "{} · {}",
+                        auris_i18n::audio::parameter(&descriptor.name, lang),
+                        super::param_widget::format_param(&descriptor, displayed, lang)
+                    ),
+                    [
+                        descriptor.min,
+                        descriptor.max,
+                        displayed,
+                        if target == gain { 1.0 } else { 0.05 },
+                    ],
                 )
             };
             let row = parameter_row(target, descriptor, value, preview, cx);
             #[cfg(target_os = "android")]
-            let row = nav
-                .frame
-                .readable(row, if target == gain { 1 } else { 2 }, text);
+            let row = nav.frame.slider(
+                row,
+                usize::from(master) * 2 + usize::from(target == pan),
+                text,
+                range,
+                move |view, next, cx| {
+                    if view.master_mixer == master
+                        && view.parameter_preview.is_none()
+                        && view
+                            .editor
+                            .as_ref()
+                            .is_ok_and(|e| owner_for(master, e) == owner)
+                    {
+                        view.edit(|editor| editor.set_parameter(target, next), cx);
+                    }
+                },
+            );
             row
         }))
         .children(owner.map(|track| {
