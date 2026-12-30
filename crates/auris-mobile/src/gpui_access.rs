@@ -252,6 +252,26 @@ impl Frame {
         }
     }
 
+    /// Use the same localized attachment notice on screen and in the native tree.
+    pub(crate) fn attachment_notice(frame: Option<&Self>, slot: usize, text: &'static str) -> Div {
+        crate::gpui::div()
+            .child(text)
+            .when_some(frame, |row, frame| {
+                frame.readable(row, 3 + slot, text.to_owned())
+            })
+    }
+
+    /// Mirror a non-interactive row while retaining its selected state.
+    pub(crate) fn read_only(
+        &self,
+        row: Stateful<Div>,
+        slot: usize,
+        label: String,
+        selected: bool,
+    ) -> Stateful<Div> {
+        self.mark(row, TEXT_BASE + (1 << 26) + slot, label, selected)
+    }
+
     pub(crate) fn message(&self, element: Stateful<Div>, label: String) -> Stateful<Div> {
         self.mark(element, MESSAGE, label, false)
     }

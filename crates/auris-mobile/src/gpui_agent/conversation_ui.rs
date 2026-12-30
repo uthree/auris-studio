@@ -746,7 +746,7 @@ impl PianoRoll {
         let copy = self.transcript_copy_button(conversation, preview, Some(message), cx);
         if let ConversationContent::Choices { card, picked, .. } = &message.content {
             return self
-                .render_agent_choices(message.id, card, picked, preview, cx)
+                .render_agent_choices(access, message.id, card, picked, preview, cx)
                 .child(copy);
         }
         if let ConversationContent::Tool {
@@ -1104,23 +1104,32 @@ impl PianoRoll {
                             };
                             let conversation = conversation.to_owned();
                             let path = path.clone();
-                            button(
-                                crate::gpui::SharedString::from(format!(
-                                    "agent-open-file-{id}-{index}"
-                                )),
-                                "",
+                            control(
+                                access,
+                                button(
+                                    crate::gpui::SharedString::from(format!(
+                                        "agent-open-file-{id}-{index}"
+                                    )),
+                                    "",
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().text_ellipsis().child(name.clone()),
+                                ),
+                                (5 << 28) + (1 << 26) + (id as usize & 0xffff) * 1024 + index,
+                                name,
+                                false,
+                                cx,
+                                move |view, cx| {
+                                    view.open_agent_file_preview(
+                                        Source::Archive {
+                                            store: store.clone(),
+                                            conversation: conversation.clone(),
+                                            path: path.clone(),
+                                        },
+                                        cx,
+                                    );
+                                },
                             )
-                            .child(div().flex_1().min_w_0().text_ellipsis().child(name))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.open_agent_file_preview(
-                                    Source::Archive {
-                                        store: store.clone(),
-                                        conversation: conversation.clone(),
-                                        path: path.clone(),
-                                    },
-                                    cx,
-                                );
-                            }))
                             .into_any_element()
                         }))
                 })),
@@ -1129,6 +1138,7 @@ impl PianoRoll {
 
     fn render_agent_choices(
         &self,
+        access: Option<&Frame>,
         id: u64,
         card: &ChoiceCard,
         picked: &[usize],
@@ -1145,6 +1155,8 @@ impl PianoRoll {
         let ready = open && self.agent.can_manage_queue();
         let multiple = card.multiple;
         self.choice_rows(
+            access,
+            id as usize,
             format!("agent-choice-{id}"),
             card,
             picked,
@@ -1170,6 +1182,8 @@ impl PianoRoll {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn choice_rows(
         &self,
+        access: Option<&Frame>,
+        message: usize,
         id: String,
         card: &ChoiceCard,
         picked: &[usize],
@@ -1178,6 +1192,10 @@ impl PianoRoll {
         cx: &Context<Self>,
         choose: impl Fn(&mut Self, Option<usize>, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
+        // Each card has at most eight answers. Reserve separate slots for
+        // the question and submit button, independent of the selection state.
+        let slot = (message & 0x1f_ffff) * 16;
+        let action = (5 << 28) + (1 << 27) + slot;
         let mut view = div()
             .flex()
             .flex_col()
@@ -1188,7 +1206,19 @@ impl PianoRoll {
             .child(
                 div()
                     .font_weight(crate::gpui::FontWeight::SEMIBOLD)
-                    .child(card.question.clone()),
+                    .child(card.question.clone())
+                    .when_some(access, |heading, frame| {
+                        let label = if card.multiple {
+                            format!(
+                                "{} · {}",
+                                card.question,
+                                Key::ChoicesMultiple.get(ui_language())
+                            )
+                        } else {
+                            card.question.clone()
+                        };
+                        frame.readable(heading, (1 << 26) + slot, label)
+                    }),
             )
             .children(card.multiple.then(|| {
                 div()
@@ -1235,10 +1265,24 @@ impl PianoRoll {
                         })),
                 );
             let choose = choose.clone();
+            let label = match &option.detail {
+                Some(detail) => format!("{} · {detail}", option.label),
+                None => option.label.clone(),
+            };
             view = view.child(if ready {
-                row.on_click(cx.listener(move |view, _, _, cx| choose(view, Some(index), cx)))
+                control(
+                    access,
+                    row,
+                    action + index,
+                    label,
+                    chosen,
+                    cx,
+                    move |view, cx| choose(view, Some(index), cx),
+                )
             } else {
-                row
+                row.when_some(access, |row, frame| {
+                    frame.read_only(row, slot + index + 1, label, chosen)
+                })
             });
         }
         if open && card.multiple {
@@ -1253,7 +1297,19 @@ impl PianoRoll {
                 palette().border
             }));
             view = view.child(div().flex().justify_end().child(if enabled {
-                send.on_click(cx.listener(move |view, _, _, cx| choose(view, None, cx)))
+                control(
+                    access,
+                    send,
+                    action + 8,
+                    format!(
+                        "{} · {}",
+                        Key::ChoicesSend.get(ui_language()),
+                        card.question
+                    ),
+                    false,
+                    cx,
+                    move |view, cx| choose(view, None, cx),
+                )
             } else {
                 send
             }));

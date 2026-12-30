@@ -13,6 +13,7 @@ use super::{
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
 use crate::gpui_agent::attachment_preview::audio_slider;
+use crate::gpui_roll::access::{Frame, control};
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_agent::workshop::{Command, CompositionProgress, Snapshot, Workshop};
@@ -1005,7 +1006,7 @@ impl PianoRoll {
 
     pub(super) fn render_workshop(
         &self,
-        access: &crate::gpui_roll::access::Frame,
+        access: &Frame,
         layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> Div {
@@ -1222,19 +1223,29 @@ impl PianoRoll {
                 ));
             }
             {
-                header = header.child(
-                    button("workshop-attach-song", t(Key::WorkshopAttachProject)).on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.choose_workshop_song();
-                            cx.notify();
-                        }),
-                    ),
-                );
-                header = header.child(button("workshop-attach", t(Key::AttachFiles)).on_click(
-                    cx.listener(|view, _, _, cx| {
+                header = header.child(control(
+                    Some(access),
+                    button("workshop-attach-song", t(Key::WorkshopAttachProject)),
+                    Key::WorkshopAttachProject as usize,
+                    t(Key::WorkshopAttachProject).to_owned(),
+                    false,
+                    cx,
+                    |v, cx| {
+                        v.choose_workshop_song();
+                        cx.notify();
+                    },
+                ));
+                header = header.child(control(
+                    Some(access),
+                    button("workshop-attach", t(Key::AttachFiles)),
+                    Key::AttachFiles as usize,
+                    t(Key::AttachFiles).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
                         view.workshop.error = view.pick_workshop_reference().err();
                         cx.notify();
-                    }),
+                    },
                 ));
             }
         }
@@ -1247,6 +1258,7 @@ impl PianoRoll {
                 }),
             ));
         }
+        let reading = access.scrolling(&state.scroll);
         let mut body = div()
             .id("workshop-scroll")
             .track_scroll(&state.scroll)
@@ -1256,7 +1268,7 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(7.))
-            .children(self.workshop_files(doc, pending, cx));
+            .children(self.workshop_files(&reading, doc, pending, cx));
         let idle = !pending && !s.planning && s.progress.is_empty();
         if idle && self.agent.can_switch_conversation() && !state.show_memory {
             body = body.child(
@@ -1712,6 +1724,8 @@ impl PianoRoll {
                         .unwrap_or_default()
                 };
                 body = body.child(self.choice_rows(
+                    Some(&reading),
+                    index,
                     format!("song-choices-{index}"),
                     card,
                     &picked,
@@ -1724,22 +1738,27 @@ impl PianoRoll {
             for (slot, file) in message.attachments.iter().enumerate() {
                 let thread = doc.thread_id.clone();
                 let file = file.clone();
-                body = body.child(
+                body = body.child(control(
+                    Some(&reading),
                     button(
                         crate::gpui::ElementId::Name(
                             format!("workshop-file-{index}-{slot}").into(),
                         ),
                         attachment_label(&file, false, ""),
                     )
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .flex_shrink_0(),
+                    (5 << 28) + (1 << 26) + (index & 0xffff) * 1024 + slot,
+                    attachment_label(&file, false, ""),
+                    false,
+                    cx,
+                    move |view, cx| {
                         view.stop_workshop_audio();
                         view.workshop.error = view
                             .open_workshop_reference(&thread, file.clone(), cx)
                             .err();
                         cx.notify();
-                    })),
-                );
+                    },
+                ));
             }
             body = body.children(
                 super::workshop_ui::message_inputs(doc, index, ui_language())
@@ -2277,7 +2296,7 @@ impl PianoRoll {
                     },
                 ))
             })
-            .children(self.render_agent_file_preview(cx))
+            .children(self.render_agent_file_preview(Some(access), cx))
     }
 }
 
@@ -2764,7 +2783,13 @@ impl PianoRoll {
         Ok((prefs, files.to_vec()))
     }
 
-    fn workshop_files(&self, doc: &Document, busy: bool, cx: &Context<Self>) -> Option<Div> {
+    fn workshop_files(
+        &self,
+        access: &Frame,
+        doc: &Document,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         if doc.draft_attachments.is_empty() {
             return None;
         }
@@ -2777,15 +2802,31 @@ impl PianoRoll {
                 doc.draft_attachments
                     .iter()
                     .any(|file| !auris_agent::workshop::is_project_file(file)),
-                |panel| panel.child(t(Key::AgentAttachmentSendHint)),
+                |panel| {
+                    panel.child(Frame::attachment_notice(
+                        Some(access),
+                        0,
+                        t(Key::AgentAttachmentSendHint),
+                    ))
+                },
             )
             .when(
                 doc.draft_attachments
                     .iter()
                     .any(|file| auris_agent::workshop::is_project_file(file)),
-                |panel| panel.child(t(Key::WorkshopAttachProjectHint)),
+                |panel| {
+                    panel.child(Frame::attachment_notice(
+                        Some(access),
+                        1,
+                        t(Key::WorkshopAttachProjectHint),
+                    ))
+                },
             )
-            .children(self.agent.attachment_audio_hint(&doc.draft_attachments));
+            .children(
+                self.agent
+                    .attachment_audio_hint(&doc.draft_attachments)
+                    .map(|hint| Frame::attachment_notice(Some(access), 2, hint)),
+            );
         for (index, path) in doc.draft_attachments.iter().enumerate() {
             let thread = doc.thread_id.clone();
             let file = path.clone();
@@ -2794,45 +2835,71 @@ impl PianoRoll {
             let reference = button(("workshop-reference", index), "")
                 .flex_1()
                 .min_w_0()
-                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(label.clone()),
+                )
                 .when(!busy, |b| {
-                    b.on_click(cx.listener(move |view, _, _, cx| {
-                        view.stop_workshop_audio();
-                        if auris_agent::workshop::is_project_file(&file) {
-                            view.choose_workshop_song();
+                    control(
+                        Some(access),
+                        b,
+                        (1 << 23) + 4 * index,
+                        label,
+                        false,
+                        cx,
+                        move |view, cx| {
+                            view.stop_workshop_audio();
+                            if auris_agent::workshop::is_project_file(&file) {
+                                view.choose_workshop_song();
+                                cx.notify();
+                                return;
+                            }
+                            if reattach {
+                                view.workshop.references.approved.allow(&thread, &file);
+                            }
+                            view.workshop.error = view
+                                .open_workshop_reference(&thread, file.clone(), cx)
+                                .err();
                             cx.notify();
-                            return;
-                        }
-                        if reattach {
-                            view.workshop.references.approved.allow(&thread, &file);
-                        }
-                        view.workshop.error = view
-                            .open_workshop_reference(&thread, file.clone(), cx)
-                            .err();
-                        cx.notify();
-                    }))
+                        },
+                    )
                 });
             let remove =
                 button(("workshop-reference-remove", index), t(Key::MenuRemove)).when(!busy, |b| {
-                    b.on_click(cx.listener(move |view, _, _, cx| {
-                        view.close_agent_file_preview();
-                        let state = &mut view.workshop;
-                        let Some(doc) = state.snapshot.as_ref().map(|s| &s.document) else {
-                            return;
-                        };
-                        let mut paths = doc.draft_attachments.clone();
-                        if index >= paths.len() {
-                            return;
-                        }
-                        let file = paths.remove(index);
-                        state.references.approved.forget(&doc.thread_id, &file);
-                        state.send(Ok(Command::ThreadDraft(
-                            doc.thread_id.clone(),
-                            doc.draft.clone(),
-                            paths,
-                        )));
-                        cx.notify();
-                    }))
+                    control(
+                        Some(access),
+                        b,
+                        (1 << 23) + 4 * index + 2,
+                        format!(
+                            "{} · {}",
+                            t(Key::MenuRemove),
+                            attachment_label(path, false, "")
+                        ),
+                        false,
+                        cx,
+                        move |view, cx| {
+                            view.close_agent_file_preview();
+                            let state = &mut view.workshop;
+                            let Some(doc) = state.snapshot.as_ref().map(|s| &s.document) else {
+                                return;
+                            };
+                            let mut paths = doc.draft_attachments.clone();
+                            if index >= paths.len() {
+                                return;
+                            }
+                            let file = paths.remove(index);
+                            state.references.approved.forget(&doc.thread_id, &file);
+                            state.send(Ok(Command::ThreadDraft(
+                                doc.thread_id.clone(),
+                                doc.draft.clone(),
+                                paths,
+                            )));
+                            cx.notify();
+                        },
+                    )
                 });
             panel = panel.child(attachment_row(reference, remove));
         }

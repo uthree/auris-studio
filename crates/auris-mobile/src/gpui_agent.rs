@@ -3953,7 +3953,7 @@ impl PianoRoll {
         if let Some(preview) = &self.agent.history.preview {
             return frame
                 .child(self.render_conversation_preview(access, preview, cx))
-                .children(self.render_agent_file_preview(cx));
+                .children(self.render_agent_file_preview(access, cx));
         }
         if let Some(actions) = self.conversation_actions(access, cx) {
             return frame.child(
@@ -4176,7 +4176,7 @@ impl PianoRoll {
             )
             .when(awaiting, |body| {
                 body.children(self.render_agent_queue(queue_height, cx))
-                    .children(self.render_draft_attachments(cx))
+                    .children(self.render_draft_attachments(access, cx))
             })
             .children(
                 self.agent
@@ -4327,22 +4327,32 @@ impl PianoRoll {
                 } else {
                     Key::AgentAttachSelection
                 };
-                button("agent-attach-selection", key.get(ui_language())).on_click(cx.listener(
-                    |view, _, _, cx| {
+                control(
+                    access,
+                    button("agent-attach-selection", key.get(ui_language())),
+                    key as usize,
+                    key.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| {
                         if view.agent.draft_selection.take().is_none() {
                             view.agent.draft_selection = view.capture_agent_selection();
                         }
                         cx.notify();
                     },
-                ))
+                )
             })
         };
         let attach_files = || {
             self.agent.can_compose().then(|| {
-                button("agent-attach-files", Key::AttachFiles.get(ui_language())).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.pick_agent_attachment(AttachmentTarget::Draft, cx)
-                    }),
+                control(
+                    access,
+                    button("agent-attach-files", Key::AttachFiles.get(ui_language())),
+                    Key::AttachFiles as usize,
+                    Key::AttachFiles.get(ui_language()).to_owned(),
+                    false,
+                    cx,
+                    |view, cx| view.pick_agent_attachment(AttachmentTarget::Draft, cx),
                 )
             })
         };
@@ -4474,7 +4484,7 @@ impl PianoRoll {
             )
             .children(approval)
             .when(!awaiting, |frame| {
-                frame.children(self.render_agent_file_preview(cx))
+                frame.children(self.render_agent_file_preview(access, cx))
             })
             .children(
                 self.agent
@@ -4492,7 +4502,7 @@ impl PianoRoll {
             .when(!awaiting, |frame| {
                 frame
                     .children(self.render_agent_queue(queue_height, cx))
-                    .children(self.render_draft_attachments(cx))
+                    .children(self.render_draft_attachments(access, cx))
             })
             .child(if self.agent.busy {
                 div()
@@ -4559,31 +4569,37 @@ impl PianoRoll {
                                 .as_ref()
                                 .is_ok_and(|editor| editor.agent_clip().is_some()),
                         |row| {
-                            row.child(
+                            row.child(control(
+                                access,
                                 button(
                                     "agent-attach-midi-clip",
                                     Key::AgentMidiClip.get(ui_language()),
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        if let Err(error) = view.attach_agent_clip() {
-                                            view.agent.status = Some(error);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
+                                ),
+                                Key::AgentMidiClip as usize,
+                                Key::AgentMidiClip.get(ui_language()).to_owned(),
+                                false,
+                                cx,
+                                |view, cx| {
+                                    if let Err(error) = view.attach_agent_clip() {
+                                        view.agent.status = Some(error);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                         },
                     )
                     .when(
                         self.agent.can_compose() && self.agent.can_attach_music(),
                         |row| {
-                            row.child(
-                                button("agent-new-midi", Key::AgentMidiNew.get(ui_language()))
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.begin_melody(None, cx)),
-                                    ),
-                            )
+                            row.child(control(
+                                access,
+                                button("agent-new-midi", Key::AgentMidiNew.get(ui_language())),
+                                Key::AgentMidiNew as usize,
+                                Key::AgentMidiNew.get(ui_language()).to_owned(),
+                                false,
+                                cx,
+                                |view, cx| view.begin_melody(None, cx),
+                            ))
                         },
                     )
                     .children(attach_files())
