@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "atelier"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
+source = "git+https://github.com/uthree/atelier?rev=5266972e836c5fa44af90df63a6817589f5d04f6#5266972e836c5fa44af90df63a6817589f5d04f6"
 dependencies = [
  "alacritty_terminal",
  "atelier-tokens",
@@ -666,7 +666,7 @@ dependencies = [
 [[package]]
 name = "atelier-bridge"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
+source = "git+https://github.com/uthree/atelier?rev=5266972e836c5fa44af90df63a6817589f5d04f6#5266972e836c5fa44af90df63a6817589f5d04f6"
 dependencies = [
  "getrandom 0.3.4",
  "serde",
@@ -676,7 +676,7 @@ dependencies = [
 [[package]]
 name = "atelier-i18n"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?tag=v0.4.0#8b2caa40aa9ef771052d8a72cfaeeed1ddc319f8"
+source = "git+https://github.com/uthree/atelier?rev=5266972e836c5fa44af90df63a6817589f5d04f6#5266972e836c5fa44af90df63a6817589f5d04f6"
 dependencies = [
  "objc2-foundation",
  "toml 0.8.23",
@@ -686,7 +686,7 @@ dependencies = [
 [[package]]
 name = "atelier-tokens"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
+source = "git+https://github.com/uthree/atelier?rev=5266972e836c5fa44af90df63a6817589f5d04f6#5266972e836c5fa44af90df63a6817589f5d04f6"
 
 [[package]]
 name = "atomic"

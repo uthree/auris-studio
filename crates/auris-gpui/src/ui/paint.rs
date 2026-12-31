@@ -264,7 +264,18 @@ pub fn ruler(
     tempo: &[TempoPoint],
     theme: &Theme,
 ) {
-    rect(window, bounds, theme.surface_raised);
+    let corner = atelier::Theme::concentric(theme.atelier.shape.radius_md, px(1.0));
+    rect_with_corners(
+        window,
+        bounds,
+        Corners {
+            top_left: px(0.0),
+            top_right: corner,
+            bottom_right: px(0.0),
+            bottom_left: px(0.0),
+        },
+        theme.surface_raised,
+    );
 
     let (start, end) = view.visible_range(bounds.size.width);
     for (span, stop) in visible_spans(signatures, start, end) {

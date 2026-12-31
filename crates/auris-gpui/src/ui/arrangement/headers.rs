@@ -785,9 +785,13 @@ impl AurisApp {
             // Matches the ruler and whichever strips are showing opposite. See the method.
             .h(self.panels.lanes.header_height())
             .flex_shrink_0()
+            .rounded_tl(atelier::Theme::concentric(
+                theme.atelier.shape.radius_md,
+                px(1.0),
+            ))
             .bg(theme.surface_raised)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.atelier.colors.separator)
             .on_mouse_down(
                 MouseButton::Right,
                 AurisApp::opens_menu(cx, |this, at| this.arrangement_menu(at)),

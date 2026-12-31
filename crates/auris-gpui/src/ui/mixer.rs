@@ -57,17 +57,21 @@ impl AurisApp {
             // dock handed it over. Nothing overflowed, because nothing was too small; the strips
             // simply ran off the side of the window where no scroll could reach them.
             .min_w_0()
+            .rounded(atelier::Theme::concentric(
+                theme.atelier.shape.radius_md,
+                gpui::px(1.0),
+            ))
             .bg(theme.surface_sunken)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .h(crate::theme::Metrics::PANEL_HEADER_HEIGHT)
-                    .px_2()
-                    .bg(theme.surface_raised)
+                    .px(theme.atelier.spacing.md)
                     .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
+                    .border_color(theme.atelier.colors.separator)
+                    .text_size(theme.atelier.typography.size_xs)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .child(self.t(Key::Mixer))
                     .child(button(

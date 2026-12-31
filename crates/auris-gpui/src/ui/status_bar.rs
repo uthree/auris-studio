@@ -47,14 +47,14 @@ impl AurisApp {
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(theme.atelier.spacing.sm)
             .h(Metrics::STATUS_HEIGHT)
-            .px_2()
-            // Status is a quiet chrome region; keep the editor canvas visually dominant.
-            .bg(theme.surface)
+            .px(theme.atelier.spacing.sm)
+            // Status is a quiet Atelier chrome region; keep the editor canvas visually dominant.
+            .bg(theme.atelier.colors.chrome)
             .border_t_1()
-            .border_color(theme.border_subtle)
-            .text_xs()
+            .border_color(theme.atelier.colors.separator)
+            .text_size(theme.atelier.typography.size_xs)
             .text_color(theme.text_muted)
             .child(self.dock_switches(Dock::Left, cx))
             .when(background_running, |bar| {

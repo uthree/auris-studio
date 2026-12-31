@@ -56,7 +56,6 @@ impl AurisApp {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme.surface)
             .child(headers)
             .child(splitter(
                 "split-headers",

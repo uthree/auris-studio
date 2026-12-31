@@ -12,7 +12,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee" }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "5266972e836c5fa44af90df63a6817589f5d04f6" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64.workspace = true
 auris-session.workspace = true

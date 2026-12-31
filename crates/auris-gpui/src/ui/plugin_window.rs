@@ -461,9 +461,11 @@ impl AurisApp {
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(theme.surface_raised)
+                .rounded(theme.atelier.shape.radius_md)
+                .overflow_hidden()
+                .bg(theme.atelier.colors.surface)
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.atelier.colors.border)
                 // The body occludes its parent, so it also routes slider drags.
                 .occlude()
                 .on_mouse_move(cx.listener(AurisApp::on_mouse_move))
@@ -474,10 +476,10 @@ impl AurisApp {
                         .items_center()
                         .gap_1()
                         .h(Metrics::PANEL_HEADER_HEIGHT)
-                        .px_1p5()
+                        .px(theme.atelier.spacing.md)
                         .flex_shrink_0()
                         .border_b_1()
-                        .border_color(theme.border)
+                        .border_color(theme.atelier.colors.separator)
                         .child(div().flex_1().min_w_0().child(plugin_header(
                             gpui::SharedString::from(format!("{}-bypass", subject.id_prefix())),
                             name,

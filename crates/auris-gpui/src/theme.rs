@@ -1195,7 +1195,9 @@ impl Theme {
         colors.text_muted = self.text_muted;
         colors.text_faint = self.text_faint;
         colors.text_disabled = Self::translucent(self.text, 0.38);
-        colors.border = self.border_subtle;
+        if !self.is_glass {
+            colors.border = self.border_subtle;
+        }
         colors.border_strong = self.border;
         colors.separator = self.border_subtle;
         colors.accent = self.accent;

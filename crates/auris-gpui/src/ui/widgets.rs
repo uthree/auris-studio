@@ -441,7 +441,7 @@ where
     I: Into<ElementId>,
     F: Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 {
-    let line = div().flex_shrink_0().bg(theme.border);
+    let line = div().flex_shrink_0().bg(theme.atelier.colors.separator);
     let base = div()
         .id(id.into())
         .flex()
@@ -465,6 +465,48 @@ where
             .h(Metrics::SPLITTER)
             .w_full()
             .child(line.h(px(1.0)).w_full()),
+    }
+    .on_mouse_down(gpui::MouseButton::Left, on_drag_start)
+}
+
+/// A gap between floating Atelier workspace cards that also drags to resize adjacent docks.
+///
+/// Quiet at rest so each card reads as its own glass surface; hovering illuminates a centered
+/// capsule grip to signal the resize handle without drawing a continuous hard divider.
+pub fn card_splitter<I, F>(
+    id: I,
+    axis: Axis,
+    theme: &Theme,
+    on_drag_start: F,
+) -> impl IntoElement + use<I, F>
+where
+    I: Into<ElementId>,
+    F: Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+{
+    let id: ElementId = id.into();
+    let group_name: SharedString = format!("card-splitter-{}", id).into();
+    let hover_pill = Theme::translucent(theme.accent, 0.65);
+    let grip = div()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(gpui::transparent_black())
+        .group_hover(group_name.clone(), move |this| this.bg(hover_pill));
+    let gap = theme.atelier.spacing.sm;
+    let base = div()
+        .id(id)
+        .group(group_name)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .cursor(match axis {
+            Axis::Vertical => gpui::CursorStyle::ResizeLeftRight,
+            Axis::Horizontal => gpui::CursorStyle::ResizeUpDown,
+        });
+
+    match axis {
+        Axis::Vertical => base.w(gap).h_full().child(grip.w(px(3.0)).h(px(36.0))),
+        Axis::Horizontal => base.h(gap).w_full().child(grip.h(px(3.0)).w(px(36.0))),
     }
     .on_mouse_down(gpui::MouseButton::Left, on_drag_start)
 }

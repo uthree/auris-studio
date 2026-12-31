@@ -28,10 +28,9 @@ env:
 
 # Application builds are deliberately uncached.
 jobs:
-  # The checked-in icon carries the version it was last drawn at. Each release draws its own with
-  # Atelier's app-icon action, so the number in the icon's corner is this release's. It is drawn
-  # once, on Linux where the action's Python tools install cleanly, and handed to the two builds
-  # that embed it. Keep the ref at the Atelier revision `auris-gpui` pins.
+  # Draw the app icon with Atelier's app-icon action on Linux where the Python tools install
+  # cleanly, and hand the generated .icns and .ico to the release builds. Keep the ref at the
+  # Atelier revision `auris-gpui` pins.
   icon:
     name: Draw the app icon
     runs-on: ubuntu-latest
@@ -49,10 +48,9 @@ jobs:
 
       - name: Draw
         id: draw
-        uses: uthree/atelier/.github/actions/app-icon@a3c5f69e1db8d19e7c70bf427250473c77208055
+        uses: uthree/atelier/.github/actions/app-icon@5266972e836c5fa44af90df63a6817589f5d04f6
         with:
           slug: auris-studio
-          version: ${{ env.RELEASE_NAME }}
 
       - uses: actions/upload-artifact@v4
         with:

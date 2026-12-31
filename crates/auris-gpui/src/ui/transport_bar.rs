@@ -438,9 +438,9 @@ impl AurisApp {
             .flex()
             .flex_shrink_0()
             .h(transport_height(width, layout))
-            .bg(theme.surface)
+            .bg(theme.atelier.colors.chrome)
             .border_b_1()
-            .border_color(theme.border_subtle);
+            .border_color(theme.atelier.colors.separator);
         Some(
             if transport_height(width, layout) > Metrics::TRANSPORT_HEIGHT {
                 bar.flex_col()

@@ -172,6 +172,10 @@ impl AurisApp {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .rounded(atelier::Theme::concentric(
+                theme.atelier.shape.radius_md,
+                gpui::px(1.0),
+            ))
             .bg(theme.surface_sunken)
             .child(
                 div()
@@ -179,11 +183,10 @@ impl AurisApp {
                     .items_center()
                     .gap_2()
                     .h(Metrics::PANEL_HEADER_HEIGHT)
-                    .px_2()
-                    .bg(theme.surface_raised)
+                    .px(theme.atelier.spacing.md)
                     .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
+                    .border_color(theme.atelier.colors.separator)
+                    .text_size(theme.atelier.typography.size_xs)
                     .child(div().flex_1().min_w_0())
                     .child(button(
                         "history-name-version",

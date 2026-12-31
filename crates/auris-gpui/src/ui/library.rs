@@ -497,7 +497,6 @@ impl AurisApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
             .child(panel_header(self.t(Key::Library), &theme))
             // Inset like the search field under it, so the two share one left and right edge
             // instead of the button running into the panel's sides.
