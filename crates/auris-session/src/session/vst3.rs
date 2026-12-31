@@ -397,6 +397,59 @@ impl Vst3Plugins {
         }
     }
 
+    /// Captures both opaque state and current parameter values for a hosted VST3 plugin.
+    pub(super) fn sound_state(
+        &self,
+        which: super::PluginWindow,
+        saved: &PluginState,
+    ) -> Result<PluginState, SessionError> {
+        let plugin = match which {
+            super::PluginWindow::Instrument(track) => {
+                self.instruments.get(&track).map(|slot| &slot.plugin)
+            }
+            super::PluginWindow::Effect(slot) => self.slots.get(&slot).map(|slot| &slot.plugin),
+        }
+        .ok_or_else(|| SessionError::SoundPreset("the VST3 plugin is unavailable".into()))?;
+        let mut state = saved.clone();
+        state.set_hosted_bytes(&plugin.save_state()?);
+        for descriptor in plugin.parameters() {
+            let value = plugin.value(descriptor.id).ok_or_else(|| {
+                SessionError::SoundPreset("the VST3 plugin could not snapshot a parameter".into())
+            })?;
+            state.params.insert(descriptor.key.to_string(), value);
+        }
+        Ok(state)
+    }
+
+    /// The opaque state a track's hosted VST3 instrument is currently carrying.
+    pub(super) fn save_instrument_state(
+        &self,
+        track: TrackId,
+    ) -> Result<Option<Vec<u8>>, Vst3Error> {
+        let Some(slot) = self.instruments.get(&track) else {
+            return Ok(None);
+        };
+        slot.plugin.save_state().map(Some)
+    }
+
+    /// Loads opaque state into a track's hosted VST3 control instance.
+    ///
+    /// Callers must rebuild the render graph afterwards so independent VST3 render instances
+    /// pick up the new opaque state. `Ok(false)` means there is no instance to load it into.
+    pub(super) fn load_instrument_state(
+        &mut self,
+        track: TrackId,
+        bytes: &[u8],
+    ) -> Result<bool, Vst3Error> {
+        let Some(slot) = self.instruments.get_mut(&track) else {
+            return Ok(false);
+        };
+        slot.plugin.load_state(bytes)?;
+        slot.needs_state_restore = false;
+        slot.source_revision = slot.source_revision.wrapping_add(1);
+        Ok(true)
+    }
+
     /// Snapshots the actual instrument for an independent measurement worker.
     pub(super) fn drum_probe_state(
         &self,

@@ -137,7 +137,7 @@ For a sound described by impression, translate the words yourself into targets {
 Copy returned sound IDs into set_instrument sound_id. Sound IDs expire after refresh/library changes.
 Use inspect_instrument for control keys/ranges/steps/read_only; set_instrument_params applies a bounded batch. VST3 uses normalized 0..1 values, never Hz/dB from display_unit; CLAP uses native ranges. For steps=N>1, valid values are min+i*(max-min)/(N-1), i=0..N-1. Read back after editing and compare rendered audio when verifying response.
 For a timbre change, sound_design preview_instrument measures dry before/after notes at the same pitch, velocity and duration. Apply the chosen proposed_edits with set_instrument_params and the preview revision. Existing automation can override them. Check the changed sound again in its arrangement with inspect_audio.
-plugin_state reads or replaces a hosted CLAP instrument's whole native state, for sound a plugin keeps outside its parameters (for example a modular patch); write needs the revision from read and a state in the plugin's own documented format.
+plugin_state reads or replaces a hosted CLAP or VST3 instrument's whole native state, for sound a plugin keeps outside its parameters (for example a modular patch); write needs the revision from read and a state in the plugin's own documented format.
 diagnose_song checks lyric readings, phrase counts,
 mora counts, closures and fixed-bar capacity. analyze_lyrics shows source-located readings.
 Explicit analysis readings are diagnostic-only. repair_lyrics applies a reading to existing note slots.
