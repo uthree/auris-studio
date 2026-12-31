@@ -415,6 +415,10 @@ impl Render for AuxiliaryWindow {
                 cx.notify();
             }
             let menu_bar = app.render_menu_bar(window, cx);
+            let framed_surface = matches!(
+                surface,
+                Surface::Panel(_) | Surface::Plugin | Surface::Typing | Surface::Analysis
+            );
             app.input_root(cx)
                 .id("auxiliary-root")
                 .relative()
@@ -423,7 +427,7 @@ impl Render for AuxiliaryWindow {
                 .flex_col()
                 .key_context(app.window_context())
                 .track_focus(&app.focus)
-                .bg(theme.background)
+                .bg(theme.atelier.window_fill())
                 .text_color(theme.text)
                 .font(theme.font.clone())
                 .text_sm()
@@ -433,6 +437,7 @@ impl Render for AuxiliaryWindow {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .when(framed_surface, |el| el.p(theme.atelier.spacing.sm))
                         .overflow_hidden()
                         .child(content),
                 )

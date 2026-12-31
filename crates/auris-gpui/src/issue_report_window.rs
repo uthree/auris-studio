@@ -914,17 +914,34 @@ impl Render for IssueReportWindow {
             .child(titlebar)
             .child(
                 div()
-                    .id("issue-scroll")
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.body_scroll)
-                    .p_4()
-                    .child(content),
+                    .p(theme.atelier.spacing.sm)
+                    .child(
+                        div()
+                            .id("issue-scroll")
+                            .size_full()
+                            .min_h_0()
+                            .min_w_0()
+                            .rounded(theme.atelier.shape.radius_md)
+                            .overflow_hidden()
+                            .bg(theme.atelier.colors.surface)
+                            .border_1()
+                            .border_color(theme.atelier.colors.border)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.body_scroll)
+                            .p(theme.atelier.spacing.lg)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(theme.atelier.density.form_width)
+                                    .child(content),
+                            ),
+                    ),
             )
             .when(!self.status.is_empty(), |el| {
-                el.child(div().p_2().text_xs().child(self.status.clone()))
+                el.child(atelier::StatusBar::new().message(self.status.clone()))
             })
     }
 }
