@@ -50,6 +50,17 @@ impl Session {
         self.voice_timbres.keep(entries)
     }
 
+    /// Stops a voice map scan and keeps completed speakers for the next non-refresh scan.
+    /// A failed cache write must not prevent closing the picker.
+    pub fn cancel_voice_map_scan(&mut self, control: &crate::voice_timbres::VoiceMapControl) {
+        let entries = control.cancel_and_take_measurements();
+        if !entries.is_empty()
+            && let Err(error) = self.keep_voice_timbres(entries)
+        {
+            log::warn!("could not save partial voice scan: {error}");
+        }
+    }
+
     /// Captures a scan of every installed voice — the standard voice folders and those in
     /// `settings` — to measure on a worker. `refresh` sings every speaker again rather than
     /// reading the book.

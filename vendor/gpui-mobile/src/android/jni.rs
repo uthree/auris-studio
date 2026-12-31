@@ -91,6 +91,9 @@ pub fn set_live_input_overlay(visible: bool) {
 // Instead, the handlers set these flags and the main loop body
 // processes them AFTER `poll_events` returns.
 thread_local! {
+    // Focus can move to a dialog or another split-screen app without
+    // Android pausing this Activity. Only real lifecycle events set this.
+    static ACTIVITY_RESUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAUSE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RESUME_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM_WINDOW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -816,12 +819,15 @@ pub fn run_event_loop(app: &AndroidApp) {
             drain_events(app);
         }
 
+        let mut resized = false;
         // 3. WindowResized
         if WINDOW_RESIZED_PENDING.replace(false) {
             log::debug!("deferred: WindowResized");
             if let Some(platform) = platform() {
                 if let Some(win) = platform.primary_window() {
+                    let before = win.physical_size();
                     win.handle_resize();
+                    resized = before != win.physical_size();
                     refresh_safe_area(app, &win);
                 }
             }
@@ -930,14 +936,19 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // ── Render ──
         if let Some(platform) = platform() {
-            if INIT_WINDOW_DONE.get() && app_is_active {
+            // A visible but unfocused surface would otherwise stretch its last
+            // buffer until focus returns. Present once at the new size without
+            // resuming input, animations or the regular frame scheduler.
+            let resize_frame =
+                resized && !app_is_active && ACTIVITY_RESUMED.get() && !TERM_WINDOW_PENDING.get();
+            if INIT_WINDOW_DONE.get() && (app_is_active || resize_frame) {
                 platform.flush_main_thread_tasks();
                 // Software-keyboard text bypasses GPUI's invalidator; the
                 // frame callback turns it into a forced render.
                 if crate::TEXT_INPUT_DIRTY.load(Ordering::Acquire) {
                     super::frame_source::schedule_frame();
                 }
-                if super::frame_source::take_frame() {
+                if resize_frame || super::frame_source::take_frame() {
                     if let Some(win) = platform.primary_window() {
                         win.request_frame();
                     }
@@ -1084,11 +1095,13 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
         }
 
         MainEvent::Resume { .. } => {
+            ACTIVITY_RESUMED.set(true);
             log::info!("MainEvent::Resume");
             RESUME_PENDING.set(true);
         }
 
         MainEvent::Pause => {
+            ACTIVITY_RESUMED.set(false);
             log::info!("MainEvent::Pause");
             // set_active uses AtomicBool so it never blocks.
             PAUSE_PENDING.set(true);
@@ -1116,6 +1129,7 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
         }
 
         MainEvent::Destroy => {
+            ACTIVITY_RESUMED.set(false);
             log::info!("MainEvent::Destroy");
 
             if let Some(platform) = platform() {

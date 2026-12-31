@@ -26,8 +26,11 @@ use std::{
 
 use crate::workshop_files::{Destination, HistoryAccess};
 
+#[path = "gpui_workshop/personalization.rs"]
+mod personalization;
 #[path = "gpui_workshop/queue.rs"]
 mod queue;
+use personalization::Personalization;
 
 struct Transfer {
     thread: String,
@@ -134,6 +137,7 @@ pub(super) struct State {
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
     show_memory: bool,
+    personalization: Personalization,
     correction: Option<Correction>,
     pub(super) show_connection: bool,
     choosing_model: bool,
@@ -879,7 +883,11 @@ impl PianoRoll {
     }
     fn save_correction(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.workshop;
-        if state.pending() {
+        let settings = matches!(
+            self.settings_page,
+            Some(super::settings::Page::Personalization { .. })
+        );
+        if state.updating_preferences || (!settings && state.pending()) {
             return;
         }
         let Some(edit) = state.correction.clone() else {
@@ -888,8 +896,17 @@ impl PianoRoll {
         if let Target::Choice(original, chosen) = &edit.target
             && !super::preference_form::valid_choice(original, &edit.text, *chosen)
         {
-            state.error = Some(t(Key::PreferenceInvalid).into());
+            let error = Some(t(Key::PreferenceInvalid).into());
+            if settings {
+                state.personalization.error = error;
+            } else {
+                state.error = error;
+            }
             cx.notify();
+            return;
+        }
+        if settings {
+            self.preference_operation(true, move || edit.save(), cx);
             return;
         }
         state.updating_preferences = true;
@@ -994,7 +1011,14 @@ impl PianoRoll {
                 .min_h(px(44.))
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.workshop.correction = None;
-                    v.workshop.error = None;
+                    if matches!(
+                        v.settings_page,
+                        Some(super::settings::Page::Personalization { .. })
+                    ) {
+                        v.workshop.personalization.error = None;
+                    } else {
+                        v.workshop.error = None;
+                    }
                     cx.notify();
                 })),
             button("save-correction", t(save))
@@ -1420,74 +1444,7 @@ impl PianoRoll {
                         ),
                 );
             }
-            body = body.child(super::workshop_ui::memory_list(
-                &s.preferences,
-                px(7.),
-                |digest| {
-                    div()
-                        .text_sm()
-                        .child(t(Key::PreferenceDigest))
-                        .child(div().child(digest.clone()))
-                        .when(s.preferences.digest_edited, |d| {
-                            d.child(div().child(t(Key::PreferenceDigestEdited)))
-                        })
-                        .when(idle, |d| {
-                            d.child(
-                                button("edit-digest", t(Key::PreferenceDigestEdit))
-                                    .min_h(px(44.))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.workshop.confirm_forget = false;
-                                        v.workshop.correction = Some(Correction {
-                                            target: Target::Digest(digest.clone()),
-                                            text: digest.clone(),
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                },
-                |index, title, selection| {
-                    let conversation = selection.conversation.clone();
-                    let candidate = selection.candidate;
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .child(title)
-                        .child(selection.context.clone())
-                        .when(idle, |d| {
-                            let original = selection.clone();
-                            d.child(
-                                button(("edit-choice", index), t(Key::PreferenceEdit))
-                                    .min_h(px(44.))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.workshop.confirm_forget = false;
-                                        v.workshop.correction = Some(Correction {
-                                            target: Target::Choice(
-                                                original.clone(),
-                                                original.chosen,
-                                            ),
-                                            text: original.context.clone(),
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                button(("forget-choice", index), t(Key::WorkshopForgetChoice))
-                                    .min_h(px(44.))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.workshop.confirm_forget = false;
-                                        v.workshop.send(Ok(Command::ForgetChoice(
-                                            conversation.clone(),
-                                            candidate,
-                                        )));
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                },
-            ));
+            body = body.child(self.preference_list(&s.preferences, idle, false, cx));
         }
         body = body.child(t(Key::WorkshopThreads));
         if s.threads.iter().any(|thread| thread.archived) {

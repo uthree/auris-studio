@@ -1,6 +1,19 @@
 //! Smooth time scrolling independent of clip snapping and the transport position.
 use auris_session::prelude::Ticks;
 
+/// Scroll the list while a held title approaches an edge. Offsets are nonpositive.
+/// Cap elapsed time so a delayed frame cannot skip a whole group of tracks.
+#[cfg(any(test, target_os = "android"))]
+pub(super) fn reorder_scroll(y: f32, height: f32, offset: f32, limit: f32, seconds: f32) -> f32 {
+    if height <= 0. || limit <= 0. {
+        return offset;
+    }
+    let band = (height * 0.25).min(48.);
+    let up = (1. - y / band).clamp(0., 1.);
+    let down = (1. - (height - y) / band).clamp(0., 1.);
+    (offset + (up - down) * 480. * seconds.min(0.05)).clamp(-limit, 0.)
+}
+
 pub(super) struct Viewport {
     pub(super) follow: bool,
     pub(super) height: f32,
@@ -114,6 +127,23 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_edges_scroll_in_both_directions_and_stop_at_limits() {
+        let step = |y, top| reorder_scroll(y, 400., top, 300., 0.025);
+        assert_eq!(step(200., -80.), -80.);
+        assert_eq!(step(24., -80.), -74.);
+        assert_eq!(step(376., -80.), -86.);
+        assert_eq!(step(-90., -4.), 0.);
+        assert_eq!(step(500., -299.), -300.);
+        assert_eq!(reorder_scroll(40., 80., -20., 80., 1.), -20.);
+        assert_eq!(reorder_scroll(80., 80., -20., 80., 1.), -44.);
+        assert_eq!(reorder_scroll(80., 80., 0., 0., 1.), 0.);
+        assert_eq!(
+            step(400., step(400., -80.)),
+            reorder_scroll(400., 400., -80., 300., 0.05)
+        );
+    }
 
     #[test]
     fn two_finger_pan_and_independent_zoom_keep_the_point_under_the_fingers() {

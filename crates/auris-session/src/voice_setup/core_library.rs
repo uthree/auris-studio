@@ -60,7 +60,7 @@ pub fn sync_core_library(folder: &Path, refresh: bool) -> Result<(), String> {
     let _guard = SYNC
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !voicevox_core_installed() {
+    if !voicevox_core_installed() || auris_singer::voicevox_core_missing_dictionary() {
         return publish(folder, None).map_err(|e| e.to_string());
     }
     if !refresh && folder.join(CORE_CONNECTION).is_file() {
