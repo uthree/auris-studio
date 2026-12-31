@@ -2705,7 +2705,7 @@ mod tests {
         paint(&app, cx);
         let handle = app.read_with(cx, |this, _| this.auxiliary_windows[&Surface::Plugin]);
         let mut utility = VisualTestContext::from_window(handle.into(), cx);
-        resize(&app, &mut utility, size(px(1280.), px(1400.)));
+        resize(&app, &mut utility, size(px(1280.), px(1500.)));
         paint(&app, &mut utility);
 
         // Preset dropdown opens a context menu with all 10 factory presets and applies selection.

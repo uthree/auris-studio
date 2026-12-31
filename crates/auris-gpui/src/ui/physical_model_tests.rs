@@ -1617,9 +1617,16 @@ fn the_caption_is_one_line_whatever_it_says(cx: &mut gpui::TestAppContext) {
         }
         assert!(heights[0] > px(0.));
         // The same whatever it says, and one line in a narrow card too: the layout rounds an
-        // edge to the pixel it falls on, so between widths that is to within one.
-        assert_eq!(heights[0], heights[1], "{id}");
-        assert_eq!(heights[2], heights[3], "{id}");
+        // edge to the pixel it falls on, so heights can differ by up to one pixel when the
+        // caption starts on a fractional y coordinate.
+        assert!(
+            (heights[0] - heights[1]).abs() <= px(1.),
+            "{id}: {heights:?}"
+        );
+        assert!(
+            (heights[2] - heights[3]).abs() <= px(1.),
+            "{id}: {heights:?}"
+        );
         assert!(
             (heights[0] - heights[2]).abs() <= px(1.),
             "{id}: {heights:?}"
