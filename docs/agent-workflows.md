@@ -186,7 +186,7 @@ with numeric track, param and value. One parameter is a one-element batch.
 Duplicate targets and invalid/discrete values are refused atomically. Existing
 parameter automation is preserved and may override static values during playback.
 
-`plugin_state` reads or replaces a hosted CLAP instrument's complete native state,
+`plugin_state` reads or replaces a hosted CLAP or VST3 instrument's complete native state,
 for sound a plugin keeps outside its parameters, such as a modular patch's modules
 and cables. `read` returns the bytes as UTF-8 text when they are text, otherwise
 base64, with a revision. `write` passes that revision and the complete new state in

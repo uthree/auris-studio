@@ -721,7 +721,7 @@ pub enum Command {
         /// kind, optional bars or seconds, optional at_bar, the tracks, and a seed.
         cue: crate::session::cue::CueRequest,
     },
-    /// Read or replace a hosted CLAP instrument's complete native state: the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Only CLAP instruments; states are limited to 262144 bytes.
+    /// Read or replace a hosted CLAP or VST3 instrument's complete native state (or Prism's structured JSON patch): the bytes a project save stores, in the plugin's own format. Use it for sound a plugin keeps outside its parameters, such as a modular patch's modules and cables; use set_instrument_params for single controls. read returns the state as utf8 text when it is UTF-8, otherwise base64, with a revision. write must pass that revision and the complete new state; the plugin loads it before the document changes, so a state it refuses changes nothing. One Undo step; identical writes are no-ops. The plugin may normalise what it accepts: read again before the next edit. Hosted CLAP/VST3 instruments and Prism only; states are limited to 262144 bytes.
     PluginState {
         /// Stable instrument or drum track ID.
         track: u64,

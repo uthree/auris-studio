@@ -1,10 +1,11 @@
-//! A hosted CLAP instrument's own state, read and replaced whole.
+//! A hosted CLAP or VST3 instrument's own state, read and replaced whole.
 //!
 //! Some plugins keep most of their sound outside their parameter list: a modular synthesiser's
 //! modules and cables, a sampler's zone map, a step sequencer's pattern. Those cannot be reached
 //! through `set_instrument_params`, and a model asked to change them had no door at all. This is
 //! that door, and it is deliberately the same one a project save uses: the opaque bytes CLAP's
-//! state extension defines, which the document already stores beside the parameter map.
+//! state extension or VST3's state serialization defines, which the document already stores beside
+//! the parameter map.
 //!
 //! Three rules keep it honest.
 //!
@@ -43,7 +44,7 @@ pub enum StateEncoding {
     Base64,
 }
 
-/// Read or replace a hosted CLAP instrument's state.
+/// Read or replace a hosted CLAP or VST3 instrument's state.
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginStateOperation {
@@ -72,7 +73,7 @@ impl PluginStateOperation {
 pub struct PluginStateReport {
     /// The instrument track.
     pub track: u64,
-    /// The plugin's CLAP id.
+    /// The plugin's CLAP id or VST3 class id.
     pub plugin: String,
     /// What the plugin calls itself, when an instance is loaded.
     pub name: Option<String>,
@@ -141,9 +142,22 @@ fn revision(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes)[..8])
 }
 
+enum HostedInstrument {
+    Clap(String),
+    Vst3(String),
+}
+
+impl HostedInstrument {
+    fn into_id(self) -> String {
+        match self {
+            Self::Clap(id) | Self::Vst3(id) => id,
+        }
+    }
+}
+
 impl Session {
-    /// The CLAP id of a track's hosted instrument, or why there is none.
-    fn hosted_clap_instrument(&self, track: TrackId) -> Result<String, SessionError> {
+    /// The hosted plugin format and identifier of a track's instrument, or why there is none.
+    fn hosted_instrument(&self, track: TrackId) -> Result<HostedInstrument, SessionError> {
         let instrument = self
             .project
             .track(track)
@@ -151,21 +165,29 @@ impl Session {
             .ok_or_else(|| {
                 SessionError::PluginState("expected an instrument or drum track".into())
             })?;
-        instrument
-            .instrument_id
-            .strip_prefix(auris_clap::ID_PREFIX)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                SessionError::PluginState(
-                    "this track's instrument is not a hosted CLAP plugin; use inspect_instrument and set_instrument_params".into(),
-                )
-            })
+        if let Some(id) = instrument.instrument_id.strip_prefix(auris_clap::ID_PREFIX) {
+            return Ok(HostedInstrument::Clap(id.to_owned()));
+        }
+        if let Some(id) = instrument.instrument_id.strip_prefix(auris_vst3::ID_PREFIX) {
+            return Ok(HostedInstrument::Vst3(id.to_owned()));
+        }
+        Err(SessionError::PluginState(
+            "this track's instrument is not a hosted CLAP or VST3 plugin; use inspect_instrument and set_instrument_params".into(),
+        ))
     }
 
     /// The state the track is actually playing with: the instance's own when one is loaded,
     /// the document's otherwise.
-    fn current_plugin_state(&mut self, track: TrackId) -> Result<Vec<u8>, SessionError> {
-        if let Some(bytes) = self.hosted.save_instrument_state(track)? {
+    fn current_plugin_state(
+        &mut self,
+        track: TrackId,
+        kind: &HostedInstrument,
+    ) -> Result<Vec<u8>, SessionError> {
+        let live = match kind {
+            HostedInstrument::Clap(_) => self.hosted.save_instrument_state(track)?,
+            HostedInstrument::Vst3(_) => self.vst3.save_instrument_state(track)?,
+        };
+        if let Some(bytes) = live {
             return Ok(bytes);
         }
         Ok(self
@@ -176,7 +198,7 @@ impl Session {
             .unwrap_or_default())
     }
 
-    /// Reads a hosted CLAP instrument's complete state, or Prism's structured JSON patch
+    /// Reads a hosted CLAP or VST3 instrument's complete state, or Prism's structured JSON patch
     /// (`lfo_shapes`, `modulations`, `fx_order`, `custom_tables`).
     pub fn plugin_state(&mut self, track: TrackId) -> Result<PluginStateReport, SessionError> {
         if self.is_prism_track(track) {
@@ -194,8 +216,8 @@ impl Session {
                 revision: revision(bytes),
             });
         }
-        let plugin = self.hosted_clap_instrument(track)?;
-        let bytes = self.current_plugin_state(track)?;
+        let kind = self.hosted_instrument(track)?;
+        let bytes = self.current_plugin_state(track, &kind)?;
         if bytes.len() > PLUGIN_STATE_LIMIT {
             return Err(SessionError::PluginState(format!(
                 "the state is {} bytes, over the {PLUGIN_STATE_LIMIT}-byte limit",
@@ -203,10 +225,14 @@ impl Session {
             )));
         }
         let (encoding, state) = encode_state(&bytes);
+        let name = match &kind {
+            HostedInstrument::Clap(_) => self.hosted.instrument_name(track).map(str::to_owned),
+            HostedInstrument::Vst3(_) => self.vst3.instrument_name(track).map(str::to_owned),
+        };
         Ok(PluginStateReport {
             track: track.0,
-            plugin,
-            name: self.hosted.instrument_name(track).map(str::to_owned),
+            plugin: kind.into_id(),
+            name,
             encoding,
             state,
             bytes: bytes.len(),
@@ -214,8 +240,8 @@ impl Session {
         })
     }
 
-    /// Replaces a hosted CLAP instrument's complete state, or Prism's structured JSON patch, as
-    /// one undo step.
+    /// Replaces a hosted CLAP or VST3 instrument's complete state, or Prism's structured JSON patch,
+    /// as one undo step.
     ///
     /// The plugin loads the bytes before the document changes; a plugin that refuses them leaves
     /// both the sound and the history as they were.
@@ -231,7 +257,7 @@ impl Session {
         if self.is_prism_track(track) {
             return self.set_prism_plugin_state(track, state, expected_revision);
         }
-        self.hosted_clap_instrument(track)?;
+        let kind = self.hosted_instrument(track)?;
         if state.len() > PLUGIN_STATE_LIMIT {
             return Err(SessionError::PluginState(format!(
                 "the state is {} bytes, over the {PLUGIN_STATE_LIMIT}-byte limit",
@@ -241,7 +267,7 @@ impl Session {
         // Bring every hosted state into the document first, so the undo snapshot holds what
         // was actually playing rather than what was last saved.
         self.collect_hosted_state()?;
-        let current = self.current_plugin_state(track)?;
+        let current = self.current_plugin_state(track, &kind)?;
         let current_revision = revision(&current);
         if current_revision != expected_revision {
             return Err(SessionError::PluginState(format!(
@@ -257,19 +283,35 @@ impl Session {
                 exact_readback: true,
             });
         }
-        let loaded = match self.hosted.load_instrument_state(track, state) {
+        let loaded = match &kind {
+            HostedInstrument::Clap(_) => self
+                .hosted
+                .load_instrument_state(track, state)
+                .map_err(|error| error.to_string()),
+            HostedInstrument::Vst3(_) => self
+                .vst3
+                .load_instrument_state(track, state)
+                .map_err(|error| error.to_string()),
+        };
+        let loaded = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
-                self.restore_plugin_state(track, &current);
+                self.restore_plugin_state(track, &kind, &current);
                 return Err(SessionError::PluginState(format!(
                     "the plugin rejected the state, nothing changed: {error}"
                 )));
             }
         };
         if !loaded {
-            return Err(SessionError::PluginState(
-                "the plugin is not loaded, so the state cannot be checked; make sure its .clap file is installed".into(),
-            ));
+            let missing = match &kind {
+                HostedInstrument::Clap(_) => {
+                    "the plugin is not loaded, so the state cannot be checked; make sure its .clap file is installed"
+                }
+                HostedInstrument::Vst3(_) => {
+                    "the plugin is not loaded, so the state cannot be checked; make sure its .vst3 bundle is installed"
+                }
+            };
+            return Err(SessionError::PluginState(missing.into()));
         }
         let saved = self
             .project
@@ -277,13 +319,18 @@ impl Session {
             .and_then(|entry| entry.kind.as_instrument())
             .map(|instrument| instrument.instrument_state.clone())
             .unwrap_or_else(PluginState::empty);
-        let kept = match self
-            .hosted
-            .sound_state(PluginWindow::Instrument(track), &saved)
-        {
+        let kept = match &kind {
+            HostedInstrument::Clap(_) => self
+                .hosted
+                .sound_state(PluginWindow::Instrument(track), &saved),
+            HostedInstrument::Vst3(_) => self
+                .vst3
+                .sound_state(PluginWindow::Instrument(track), &saved),
+        };
+        let kept = match kept {
             Ok(kept) => kept,
             Err(error) => {
-                self.restore_plugin_state(track, &current);
+                self.restore_plugin_state(track, &kind, &current);
                 return Err(error);
             }
         };
@@ -296,6 +343,11 @@ impl Session {
         {
             instrument.instrument_state = kept;
         }
+        if matches!(kind, HostedInstrument::Vst3(_)) {
+            // VST3 render instances are independent of the control instance, so opaque state
+            // changes need a fresh renderer to be heard immediately.
+            self.invalidate_graph();
+        }
         Ok(PluginStateWrite {
             track: track.0,
             changed: true,
@@ -307,8 +359,18 @@ impl Session {
 
     /// Puts back the state a refused write found, so a plugin that half-applied it before
     /// failing still sounds as it did.
-    fn restore_plugin_state(&mut self, track: TrackId, bytes: &[u8]) {
-        if let Err(error) = self.hosted.load_instrument_state(track, bytes) {
+    fn restore_plugin_state(&mut self, track: TrackId, kind: &HostedInstrument, bytes: &[u8]) {
+        let result = match kind {
+            HostedInstrument::Clap(_) => self
+                .hosted
+                .load_instrument_state(track, bytes)
+                .map_err(|error| error.to_string()),
+            HostedInstrument::Vst3(_) => self
+                .vst3
+                .load_instrument_state(track, bytes)
+                .map_err(|error| error.to_string()),
+        };
+        if let Err(error) = result {
             log::warn!("could not restore the previous plugin state on track {track:?}: {error}");
         }
     }
@@ -513,13 +575,60 @@ mod tests {
     }
 
     #[test]
-    fn only_hosted_clap_instruments_have_a_native_state() {
+    fn only_hosted_clap_or_vst3_instruments_have_a_native_state() {
         let mut session = session();
         let track = session.add_default_instrument_track("Built in").unwrap();
         assert!(matches!(
             session.plugin_state(track),
-            Err(SessionError::PluginState(ref m)) if m.contains("not a hosted CLAP plugin")
+            Err(SessionError::PluginState(ref m)) if m.contains("not a hosted CLAP or VST3 plugin")
         ));
+    }
+
+    #[test]
+    fn vst3_plugin_state_reads_stored_bytes_and_validates_writes() {
+        let mut session = session();
+        let class_id = "6E33225254224A00AA69301AF318797D";
+        let vst3_id = format!("{}{class_id}", auris_vst3::ID_PREFIX);
+        let track = session.add_default_instrument_track("VST3").unwrap();
+        let stored_bytes = b"{\"preset\":\"init\"}\n";
+        assert!(session.project.set_hosted_instrument(
+            track,
+            &vst3_id,
+            auris_core::AssetPath::external("missing.vst3"),
+        ));
+        session
+            .project
+            .track_mut(track)
+            .unwrap()
+            .kind
+            .as_instrument_mut()
+            .unwrap()
+            .instrument_state
+            .set_hosted_bytes(stored_bytes);
+
+        let read = session.plugin_state(track).unwrap();
+        assert_eq!(read.plugin, class_id);
+        assert_eq!(read.encoding, StateEncoding::Utf8);
+        assert_eq!(read.state, "{\"preset\":\"init\"}\n");
+        assert_eq!(read.bytes, stored_bytes.len());
+
+        // Identical writes are no-ops even when the plugin binary is unavailable.
+        let noop = session
+            .set_plugin_state(track, stored_bytes, &read.revision)
+            .unwrap();
+        assert!(!noop.changed);
+
+        // Stale revisions are rejected before attempting to load into the plugin.
+        let stale = session.set_plugin_state(track, b"{\"preset\":\"lead\"}\n", "0000000000000000");
+        assert!(
+            matches!(stale, Err(SessionError::PluginState(ref m)) if m.contains("read it again"))
+        );
+
+        // Changing state requires a loaded VST3 instance to validate the payload.
+        let unloaded = session.set_plugin_state(track, b"{\"preset\":\"lead\"}\n", &read.revision);
+        assert!(
+            matches!(unloaded, Err(SessionError::PluginState(ref m)) if m.contains(".vst3 bundle"))
+        );
     }
 
     #[test]

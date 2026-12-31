@@ -386,7 +386,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode, withheld: &[String]) -> String
         "design the patch with design_sfx, and add a MIDI clip and a middle C (60) note at the requested position. ",
         "Use existing tracks if the user asks to change their sound. ",
         "For existing recordings read inspect_instrument.sample_map before edit_sample_map. Use zero-based zone IDs, normalized velocities and MIDI keys. Re-read after removal because indices change. Use load_sample for workspace recordings. For other recordings ask the user to add them in Sound. ",
-        "Use plugin_state only for complete CLAP instrument patches. Read first, preserve the format and pass the returned revision on write. Use set_instrument_params for individual controls. ",
+        "Use plugin_state only for complete CLAP or VST3 instrument patches. Read first, preserve the format and pass the returned revision on write. Use set_instrument_params for individual controls. ",
         "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
         "Use set_performance with preset and optional settings, batching up to 64 targets with edits for a single Undo. ",
         "For non-destructive playing changes inspect_performance before and after set_performance. ",
