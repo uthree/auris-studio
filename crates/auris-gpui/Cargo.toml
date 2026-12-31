@@ -28,11 +28,10 @@ log.workspace = true
 # The build-time path shells out to `xcrun metal`, which lives inside Xcode and is unreachable
 # while `xcode-select -p` points at the Command Line Tools.
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
-# Atelier's adopted Glass language, pinned to `t3/terminal-url-click` after v0.4.0 for the
-# embedded terminal's Ctrl/Cmd+click URL & OSC 8 hyperlink opening; back to a tag at the next
-# release.
-atelier = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee", features = ["terminal"] }
-atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee" }
+# Atelier's adopted Glass language, pinned to PR #66 (the latest gpui 0.2.2-compatible
+# revision with Crystal Halo Orbit app icons and terminal URL click support).
+atelier = { git = "https://github.com/uthree/atelier", rev = "5266972e836c5fa44af90df63a6817589f5d04f6", features = ["terminal"] }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "5266972e836c5fa44af90df63a6817589f5d04f6" }
 gpui-flow = { path = "../../vendor/gpui-flow" }
 # Menus, the rhythm grid and a few setup surfaces still draw with it; the agent transcript's
 # Markdown is Atelier's now. It shares gpui's version and stays wholly inside this crate.

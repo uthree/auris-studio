@@ -438,11 +438,11 @@ impl AurisApp {
                     .items_center()
                     .gap_2()
                     .h(Metrics::PANEL_HEADER_HEIGHT)
-                    .px_2()
-                    .bg(theme.surface_raised)
+                    .px(theme.atelier.spacing.md)
+                    .bg(theme.atelier.colors.surface)
                     .border_b_1()
-                    .border_color(theme.border)
-                    .text_xs()
+                    .border_color(theme.atelier.colors.separator)
+                    .text_size(theme.atelier.typography.size_xs)
                     .text_color(theme.text_muted)
                     // The strip is words first and controls last, and a window narrow enough that
                     // they do not all fit has to give the words up rather than the controls: the

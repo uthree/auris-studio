@@ -20,7 +20,7 @@ use crate::ui::context_menu::MenuCommand;
 use crate::ui::drop::{drop_action, lanes_offset};
 use crate::ui::menu_bar;
 use crate::ui::music_analysis::AnalysisCommand;
-use crate::ui::widgets::{ButtonState, ButtonStyle, Latch, button_enabled, splitter};
+use crate::ui::widgets::{ButtonState, ButtonStyle, Latch, button_enabled, card_splitter};
 
 use audio_export_ui::{ExportDialogControl, export_dialog_shapes};
 
@@ -285,7 +285,7 @@ impl Render for AurisApp {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .bg(theme.background)
+                    .p(theme.atelier.spacing.sm)
                     // The left dock leads, then the arrangement with the bottom dock under it,
                     // then the right dock — so the bottom one spans the middle column rather than
                     // the whole window, which is what leaves the side docks full height. Only the
@@ -802,12 +802,13 @@ impl AurisApp {
     /// user can see where it went.
     pub(crate) fn pane(&self, pane: Pane, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let focused = self.pane_focused(pane, window, cx);
+        let atelier = &self.theme.atelier;
         let ring = if focused {
-            self.theme.accent_soft
+            atelier::mix(atelier.colors.border, self.theme.accent, 0.55)
         } else {
             // Painted either way rather than added on focus: a border that appeared would move
             // every hit test in the panel by a pixel at the moment the user clicked into it.
-            gpui::transparent_black()
+            atelier.colors.border
         };
         div()
             // The tab order is on the handle rather than here: `div().tab_index(n)` is copied
@@ -827,6 +828,9 @@ impl AurisApp {
                     cx.notify();
                 },
             ))
+            .rounded(atelier.shape.radius_md)
+            .overflow_hidden()
+            .bg(atelier.colors.surface)
             .border_1()
             .border_color(ring)
     }
@@ -939,7 +943,7 @@ impl AurisApp {
             true => Axis::Vertical,
             false => Axis::Horizontal,
         };
-        splitter(
+        card_splitter(
             ("split-dock", dock as usize),
             axis,
             &self.theme,

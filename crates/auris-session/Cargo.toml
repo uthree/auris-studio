@@ -14,7 +14,7 @@ testkit = []
 
 # No UI dependency of any kind. This crate is what a GUI, a CLI and an MCP server all sit on.
 [dependencies]
-atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee" }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "5266972e836c5fa44af90df63a6817589f5d04f6" }
 auris-analysis.workspace = true
 auris-clap.workspace = true
 auris-compose.workspace = true
