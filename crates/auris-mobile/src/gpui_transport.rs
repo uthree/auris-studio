@@ -153,6 +153,20 @@ impl PianoRoll {
         )
     }
 
+    fn live_chord_label(&self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        {
+            let editor = self.editor.as_ref().ok()?;
+            let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
+            let chord = auris_session::prelude::Chord::identify(self.midi.pitches())?;
+            Some(chord.name_in(editor.harmony().key_at(at)))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            None
+        }
+    }
+
     fn input_clipped(&self) -> bool {
         #[cfg(target_os = "android")]
         {
@@ -169,6 +183,8 @@ impl PianoRoll {
             Key::MobileCountBeat
                 .get(ui_language())
                 .replace("{beat}", &self.count_in_beats.to_string())
+        } else if let Some(chord) = self.live_chord_label() {
+            format!("{}  {chord}", self.position_label())
         } else {
             self.position_label()
         };

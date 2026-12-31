@@ -63,6 +63,7 @@ mod export_inspection;
 pub mod external_mcp;
 pub mod issue_report;
 pub mod live_agent;
+pub mod midi_chord;
 pub mod midi_reference;
 pub mod music_reference;
 pub mod phase;

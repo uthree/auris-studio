@@ -1822,15 +1822,35 @@ public final class SketchActivity extends NativeActivity {
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
                                  boolean advancing, boolean hasNext) {
         try {
-            showTextInput(dialogLabel(title), current, multiline, secret, advancing, hasNext, null);
+            showTextInput(dialogLabel(title), current, multiline, secret, advancing, hasNext, null, 0);
         } catch (org.json.JSONException invalid) {
             finishTextInput(false, "");
         }
     }
 
+    private EditText midiChordField;
+    private int midiChordId;
+
+    public void requestMidiChord(String title, String current, int id) {
+        try {
+            showTextInput(dialogLabel(title), current, false, false, false, false, null, id);
+        } catch (org.json.JSONException invalid) {
+            finishTextInput(false, "");
+        }
+    }
+
+    public void updateMidiChord(int id, String name) {
+        runOnUiThread(() -> {
+            if (midiChordField == null || midiChordId != id || textDialog == null
+                    || !textDialog.isShowing()) return;
+            midiChordField.setText(name);
+            midiChordField.setSelection(name.length());
+        });
+    }
+
     public void requestMidiNote(String title, String current, String hint) {
         try {
-            showTextInput(dialogLabel(title), current, false, false, false, false, dialogLabel(hint));
+            showTextInput(dialogLabel(title), current, false, false, false, false, dialogLabel(hint), 0);
         } catch (org.json.JSONException invalid) {
             finishTextInput(false, "");
         }
@@ -1865,7 +1885,7 @@ public final class SketchActivity extends NativeActivity {
 
     private void showTextInput(java.util.function.Supplier<String> label, String current,
                                boolean multiline, boolean secret, boolean advancing, boolean hasNext,
-                               java.util.function.Supplier<String> midiHint) {
+                               java.util.function.Supplier<String> midiHint, int chordId) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
@@ -1931,7 +1951,10 @@ public final class SketchActivity extends NativeActivity {
                     .create();
                 refreshDialogLanguage = dialogRefresh(textDialog, input, label, midiHint);
             }
+            midiChordId = chordId;
+            midiChordField = chordId == 0 ? null : input;
             textDialog.setOnDismissListener(dialog -> {
+                if (midiChordField == input) midiChordField = null;
                 if (textDialog == null || textDialog == dialog) refreshDialogLanguage = null;
                 if (textDialog == dialog) {
                     textDialog = null;
