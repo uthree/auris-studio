@@ -51,6 +51,10 @@ impl AurisApp {
             // path. The dock hands it over and clips it, so the Clear button at the end of the
             // strip ends up somewhere no pointer can reach.
             .min_w_0()
+            .rounded(atelier::Theme::concentric(
+                theme.atelier.shape.radius_md,
+                px(1.0),
+            ))
             .bg(theme.surface_sunken)
             .child(
                 div()
@@ -59,7 +63,6 @@ impl AurisApp {
                     .gap_2()
                     .h(Metrics::PANEL_HEADER_HEIGHT)
                     .px(theme.atelier.spacing.md)
-                    .bg(theme.atelier.colors.surface)
                     .border_b_1()
                     .border_color(theme.atelier.colors.separator)
                     .text_size(theme.atelier.typography.size_xs)

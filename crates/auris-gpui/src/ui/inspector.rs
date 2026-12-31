@@ -154,7 +154,6 @@ pub(crate) fn panel_header(title: &str, theme: &Theme) -> impl IntoElement + use
         .h(Metrics::PANEL_HEADER_HEIGHT)
         .px(theme.atelier.spacing.md)
         .flex_shrink_0()
-        .bg(theme.atelier.colors.surface)
         .border_b_1()
         .border_color(theme.atelier.colors.separator)
         .text_size(theme.atelier.typography.size_xs)
@@ -178,7 +177,6 @@ impl AurisApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
             .child(panel_header(self.t(Key::Inspector), &theme))
             .child(self.inspector_selection())
             .child(

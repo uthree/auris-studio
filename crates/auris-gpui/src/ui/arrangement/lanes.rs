@@ -222,7 +222,21 @@ impl AurisApp {
                                         .find(|(edge, looping)| *looping && edge.is_hovered(window))
                                         .map(|(edge, _)| edge.bounds);
                                     paint::clipped(window, bounds, |window| {
-                                        paint::rect(window, bounds, theme.surface_sunken);
+                                        let corner = atelier::Theme::concentric(
+                                            theme.atelier.shape.radius_md,
+                                            px(1.0),
+                                        );
+                                        paint::rect_with_corners(
+                                            window,
+                                            bounds,
+                                            gpui::Corners {
+                                                top_left: px(0.0),
+                                                top_right: px(0.0),
+                                                bottom_right: corner,
+                                                bottom_left: px(0.0),
+                                            },
+                                            theme.surface_sunken,
+                                        );
                                         paint::time_grid(
                                             window,
                                             bounds,
