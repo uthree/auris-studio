@@ -699,6 +699,11 @@ impl AndroidWindow {
             (new_w, new_h, scale)
         }; // state lock dropped
 
+        // A resized swapchain also needs a complete frame even if GPUI
+        // considers the scene clean while a native dialog holds focus.
+        self.force_render_once
+            .store(true, std::sync::atomic::Ordering::Release);
+
         // Fire the resize callback outside the lock — GPUI's callback may
         // call bounds() / scale_factor() which need the state lock.
         let cb = {
