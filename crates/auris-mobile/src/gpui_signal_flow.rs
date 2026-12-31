@@ -35,7 +35,11 @@ use shared::{
 };
 
 fn graph_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    button(id, label).px(px(8.)).h(px(32.)).text_size(px(13.))
+    button(id, label)
+        .px(px(8.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .text_size(crate::gpui::rems(13. / 16.))
 }
 
 fn apply_graph_colors(graph: &mut FlowGraph) {
@@ -348,6 +352,9 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .id("signal-transport")
+                    .flex_shrink_0()
+                    .overflow_x_scroll()
                     .pb(px(5.))
                     .child(
                         graph_button("flow-console", Key::MixerConsole.get(ui_language()))
@@ -377,6 +384,10 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .flex_wrap()
+                    .id("signal-tools")
+                    .min_h_0()
+                    .max_h(crate::gpui::relative(0.32))
+                    .overflow_y_scroll()
                     .gap(px(4.))
                     .pb(px(5.))
                     .child(
@@ -452,7 +463,11 @@ impl PianoRoll {
                     .flex_wrap()
                     .gap(px(8.))
                     .p(px(5.))
-                    .text_size(px(12.))
+                    .id("signal-details")
+                    .min_h_0()
+                    .max_h(crate::gpui::relative(0.22))
+                    .overflow_y_scroll()
+                    .text_size(crate::gpui::rems(12. / 16.))
                     .child(details.kind)
                     .children(
                         [
@@ -464,6 +479,8 @@ impl PianoRoll {
                             div()
                                 .flex()
                                 .gap(px(4.))
+                                .max_w_full()
+                                .flex_wrap()
                                 .child(
                                     div()
                                         .text_color(rgb(palette().muted))

@@ -13,7 +13,7 @@ enum Field {
 }
 
 pub(super) struct Form {
-    pub(super) track: TrackId,
+    pub(super) track: Option<TrackId>,
     staging: Arc<tempfile::TempDir>,
     shelf: PathBuf,
     setup: Option<LeapSingerSetup>,
@@ -27,7 +27,7 @@ pub(super) struct Form {
 
 impl Form {
     pub(super) fn open(
-        track: TrackId,
+        track: Option<TrackId>,
         staging: tempfile::TempDir,
         shelf: PathBuf,
     ) -> std::result::Result<Self, String> {
@@ -64,12 +64,9 @@ impl Form {
         if let Some(key) = self.pending {
             return pane.child(key.get(lang));
         }
-        pane = pane.child(Key::VoiceSetupLeapSingerNote.get(lang)).child(
-            button("leap-close", Key::Cancel.get(lang)).on_click(cx.listener(|v, _, _, cx| {
-                v.singer.menu = Menu::Voices(v.voice_choices());
-                cx.notify();
-            })),
-        );
+        pane = pane
+            .child(Key::VoiceSetupLeapSingerNote.get(lang))
+            .child(setup_folder_actions(self.track, ImportMode::Leap, cx));
         let Some(setup) = &self.setup else {
             pane = pane
                 .child(Key::MobileLeapChooseEntry.get(lang))
@@ -126,7 +123,7 @@ impl Form {
                 .h_auto()
                 .min_h(px(44.))
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Menu::Leap(form) = &mut v.singer.menu {
+                    if let Menu::Leap(form) = v.singer.bank_menu_mut() {
                         form.choosing = (form.choosing != Some(field)).then_some(field);
                         cx.notify();
                     }
@@ -222,7 +219,7 @@ impl PianoRoll {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        let Menu::Leap(form) = &mut self.singer.menu else {
+        let Menu::Leap(form) = self.singer.bank_menu_mut() else {
             return;
         };
         if !Arc::ptr_eq(staging, &form.staging) || form.pending.is_some() || form.setup.is_some() {
@@ -242,7 +239,7 @@ impl PianoRoll {
                 )
                 .await;
             let _ = view.update(cx, |v, cx| {
-                let Menu::Leap(form) = &mut v.singer.menu else {
+                let Menu::Leap(form) = v.singer.bank_menu_mut() else {
                     return;
                 };
                 if !Arc::ptr_eq(&form.staging, &staging) {
@@ -263,7 +260,7 @@ impl PianoRoll {
     }
 
     fn change_leap(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut LeapSingerSetup)) {
-        if let Menu::Leap(form) = &mut self.singer.menu
+        if let Menu::Leap(form) = self.singer.bank_menu_mut()
             && form.pending.is_none()
             && let Some(setup) = &mut form.setup
         {
@@ -275,21 +272,21 @@ impl PianoRoll {
     }
 
     fn edit_leap_name(&mut self, cx: &mut Context<Self>) {
-        let Menu::Leap(form) = &self.singer.menu else {
+        let Menu::Leap(form) = self.singer.bank_menu_mut() else {
             return;
         };
         let staging = Arc::clone(&form.staging);
         let Some(setup) = &form.setup else { return };
         let name = setup.manifest.name.clone();
         self.request_text(Key::VoiceSetupName, &name, move |v,text,cx| {
-            if matches!(&v.singer.menu,Menu::Leap(current) if Arc::ptr_eq(&staging,&current.staging)) {
+            if matches!(v.singer.bank_menu_mut(),Menu::Leap(current) if Arc::ptr_eq(&staging,&current.staging)) {
                 v.change_leap(cx, |setup| setup.manifest.name = text.trim().to_owned());
             }
         },cx);
     }
 
     fn run_leap_setup(&mut self, register: bool, cx: &mut Context<Self>) {
-        let Menu::Leap(form) = &mut self.singer.menu else {
+        let Menu::Leap(form) = self.singer.bank_menu_mut() else {
             return;
         };
         if form.pending.is_some() || self.document_transfer.is_some() {
@@ -328,7 +325,7 @@ impl PianoRoll {
             let _ = view.update(cx, |v, cx| {
                 v.document_transfer = None;
                 cx.notify();
-                let Menu::Leap(form) = &mut v.singer.menu else {
+                let Menu::Leap(form) = v.singer.bank_menu_mut() else {
                     return;
                 };
                 if !Arc::ptr_eq(&form.staging, &staging) {
@@ -336,7 +333,7 @@ impl PianoRoll {
                 }
                 form.pending = None;
                 match result {
-                    Ok(None) => v.singer.menu = Menu::Voices(v.voice_choices()),
+                    Ok(None) => v.finish_bank_setup(true),
                     Ok(Some(check)) => {
                         form.status = Some(messages::leapsinger_voice_checked(
                             ui_language(),

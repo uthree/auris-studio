@@ -1402,7 +1402,8 @@ pub fn install_voicevox_core_models(folder: &std::path::Path, replace: bool) -> 
     .map_err(|e| e.to_string())
 }
 
-/// Validate the merged model set before atomically exchanging the private folders.
+/// Validate merged models before publication. An unloaded installation missing
+/// its dictionary also supports removing one of several models in place.
 #[cfg(target_os = "android")]
 pub fn amend_voicevox_core_models(folder: &Path, remove: Option<&str>) -> Result<(), String> {
     auris_singer::amend_voicevox_core_models(folder, remove, |metas| {
@@ -1483,6 +1484,8 @@ fn safe_name(name: &str) -> String {
         false => safe.to_string(),
     }
 }
+
+pub use auris_singer::missing_open_jtalk_file;
 
 #[cfg(test)]
 mod tests {

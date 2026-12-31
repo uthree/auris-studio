@@ -78,9 +78,8 @@ impl PianoRoll {
                 .map(|page| (editor.track(), page));
             #[cfg(target_os = "android")]
             {
-                self.event_list.open = false;
-                self.curve_lane.menu = false;
-                self.curve_lane.shown = None;
+                self.event_list.suspended = true;
+                self.curve_lane = Default::default();
             }
             self.show_panel(Panel::Roll, cx);
             self.lane_page = page;

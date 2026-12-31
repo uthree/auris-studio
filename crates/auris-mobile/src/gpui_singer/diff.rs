@@ -5,7 +5,7 @@ use auris_session::voice_setup::{read_diffsinger_setup, write_portable_diffsinge
 use diffsinger_form::Fields;
 
 pub(super) struct Form {
-    pub(super) track: TrackId,
+    pub(super) track: Option<TrackId>,
     staging: Arc<tempfile::TempDir>,
     shelf: PathBuf,
     fields: Fields<String>,
@@ -17,7 +17,7 @@ type Input = fn(&mut Fields<String>) -> &mut String;
 
 impl Form {
     pub(super) fn open(
-        track: TrackId,
+        track: Option<TrackId>,
         staging: tempfile::TempDir,
         shelf: PathBuf,
     ) -> std::result::Result<Self, String> {
@@ -52,46 +52,46 @@ impl Form {
                     .map(|error| div().text_color(gpui::rgb(palette().danger)).child(error)),
             )
             .child(Key::VoiceSetupDiffSingerHelp.get(lang))
-            .child(
-                button("diff-close", Key::Cancel.get(lang)).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.singer.menu = Menu::Voices(view.voice_choices());
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                Path::new(&f.folder)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        let inputs: [(Key, &str, Input); 7] = [
-            (Key::VoiceSetupPhonemes, &f.phonemes, |f| &mut f.phonemes),
-            (Key::VoiceSetupAcoustic, &f.acoustic, |f| &mut f.acoustic),
-            (Key::VoiceSetupVocoder, &f.vocoder, |f| &mut f.vocoder),
-            (Key::VoiceSetupSampleRate, &f.sample_rate, |f| {
-                &mut f.sample_rate
-            }),
-            (Key::VoiceSetupHopSize, &f.hop, |f| &mut f.hop),
-            (Key::VoiceSetupMelBins, &f.mel_bins, |f| &mut f.mel_bins),
-            (Key::VoiceSetupMelBase, &f.mel_base, |f| &mut f.mel_base),
+            .child(setup_folder_actions(self.track, ImportMode::Diff, cx));
+        let inputs: [(&str, Option<Input>); 8] = [
+            (&f.folder, None),
+            (&f.phonemes, Some(|f| &mut f.phonemes)),
+            (&f.acoustic, Some(|f| &mut f.acoustic)),
+            (&f.vocoder, Some(|f| &mut f.vocoder)),
+            (&f.sample_rate, Some(|f| &mut f.sample_rate)),
+            (&f.hop, Some(|f| &mut f.hop)),
+            (&f.mel_bins, Some(|f| &mut f.mel_bins)),
+            (&f.mel_base, Some(|f| &mut f.mel_base)),
         ];
-        for (index, (label, value, field)) in inputs.into_iter().enumerate() {
-            pane = pane.child(
+        pane = pane.children(diffsinger_form::setup_rows(
+            inputs,
+            |key| {
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(key.get(lang))
+                    .into_any_element()
+            },
+            |(value, field), label| {
+                let Some(field) = field else {
+                    let name = Path::new(value)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    return div()
+                        .child(format!("{} · {name}", label.get(lang)))
+                        .into_any_element();
+                };
                 button(
-                    ("diff-input", index),
+                    ("diff-input", label as usize),
                     format!("{} · {value}", label.get(lang)),
                 )
                 .h_auto()
                 .min_h(px(44.))
                 .py_1()
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.edit_diff_field(label, field, cx)),
-                ),
-            );
-        }
+                .on_click(cx.listener(move |view, _, _, cx| view.edit_diff_field(label, field, cx)))
+                .into_any_element()
+            },
+        ));
         pane.child(
             div()
                 .flex()
@@ -104,7 +104,7 @@ impl Form {
                         .py_1()
                         .when(active, |b| b.bg(gpui::rgb(palette().selected)))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Menu::Diff(form) = &mut view.singer.menu
+                            if let Menu::Diff(form) = view.singer.bank_menu_mut()
                                 && !form.saving
                             {
                                 form.fields.toggle(index);
@@ -124,7 +124,7 @@ impl Form {
 
 impl PianoRoll {
     fn edit_diff_field(&mut self, label: Key, input: Input, cx: &mut Context<Self>) {
-        let Menu::Diff(form) = &mut self.singer.menu else {
+        let Menu::Diff(form) = self.singer.bank_menu_mut() else {
             return;
         };
         let staging = Arc::clone(&form.staging);
@@ -133,7 +133,7 @@ impl PianoRoll {
             label,
             &initial,
             move |view, text, cx| {
-                if let Menu::Diff(form) = &mut view.singer.menu
+                if let Menu::Diff(form) = view.singer.bank_menu_mut()
                     && !form.saving
                     && Arc::ptr_eq(&staging, &form.staging)
                 {
@@ -148,7 +148,7 @@ impl PianoRoll {
     }
 
     fn register_diff(&mut self, cx: &mut Context<Self>) {
-        let Menu::Diff(form) = &mut self.singer.menu else {
+        let Menu::Diff(form) = self.singer.bank_menu_mut() else {
             return;
         };
         if form.saving || self.document_transfer.is_some() {
@@ -180,14 +180,14 @@ impl PianoRoll {
             let _ = view.update(cx, |v, cx| {
                 v.document_transfer = None;
                 cx.notify();
-                let Menu::Diff(form) = &mut v.singer.menu else {
+                let Menu::Diff(form) = v.singer.bank_menu_mut() else {
                     return;
                 };
                 if !Arc::ptr_eq(&form.staging, &staging) {
                     return;
                 }
                 match result {
-                    Ok(()) => v.singer.menu = Menu::Voices(v.voice_choices()),
+                    Ok(()) => v.finish_bank_setup(true),
                     Err(error) => {
                         form.saving = false;
                         form.error = Some(error);

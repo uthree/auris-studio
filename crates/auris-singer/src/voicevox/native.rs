@@ -43,6 +43,12 @@ pub fn voicevox_core_installed() -> bool {
     ROOT.get().is_some_and(|root| root.is_dir())
 }
 
+/// An incomplete library must not advertise a derived singer catalog.
+pub fn voicevox_core_missing_dictionary() -> bool {
+    ROOT.get()
+        .is_some_and(|root| super::missing_open_jtalk_file(&root.join("open_jtalk_dic")).is_some())
+}
+
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set the private folder containing the dictionary and user-installed VVM files.
@@ -225,6 +231,17 @@ fn update_models(
     let mut slot = CORE.lock().map_err(error)?;
     if root.try_exists().map_err(error)? != replace {
         return Err(error("model library changed, reopen the voice menu"));
+    }
+    // An unloaded library without its dictionary cannot validate a candidate.
+    // Only a single existing VVM may be unlinked. Never publish staged files here.
+    if retain
+        && replace
+        && slot.is_none()
+        && let Some(name) = remove
+        && crate::model_merge::remove_if_incomplete(root, name).map_err(error)?
+    {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+        return Ok(());
     }
     if retain && replace {
         crate::model_merge::retain_files(root, folder, remove).map_err(error)?;

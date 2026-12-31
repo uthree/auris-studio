@@ -49,7 +49,11 @@ mod preview_gate;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod queued_selection;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod range_worker;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod settings_search;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod voice_catalog;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_markdown;

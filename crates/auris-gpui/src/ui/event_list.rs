@@ -227,17 +227,8 @@ impl AurisApp {
         // The next row along in the list as it stands now, which a moved event has rejoined
         // wherever it now falls.
         let events = self.event_rows(clip);
-        let next = events
-            .iter()
-            .position(|each| each.event == event)
-            .and_then(|at| {
-                events[at + 1..]
-                    .iter()
-                    .find(|each| column.applies_to(each.event))
-            })
-            .map(|each| each.event);
-        if let Some(next) = next {
-            self.open_event_prompt(clip, next, column);
+        if let Some(next) = column.next_row(&events, event) {
+            self.open_event_prompt(clip, events[next].event, column);
         }
     }
 
@@ -532,6 +523,23 @@ mod tests {
     }
 
     const BAR: i64 = 3840;
+
+    #[test]
+    fn advancing_uses_the_landed_row_and_skips_cells_without_a_gate_or_pitch() {
+        let events = [note(1, 10, 61), wheel(20), note(0, 30, 60)];
+        for col in [EventColumn::Gate, EventColumn::Event] {
+            assert_eq!(col.next_row(&events, EventRef::Note(1)), Some(2));
+        }
+        assert_eq!(
+            EventColumn::Value.next_row(&events, EventRef::Note(1)),
+            Some(1)
+        );
+        assert_eq!(
+            EventColumn::Value.next_row(&events, EventRef::Note(0)),
+            None
+        );
+        assert_eq!(EventColumn::Tick.next_row(&events, EventRef::Note(9)), None);
+    }
 
     fn note(index: usize, at: i64, pitch: u8) -> ClipEvent {
         ClipEvent {
