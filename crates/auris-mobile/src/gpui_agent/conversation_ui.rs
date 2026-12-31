@@ -332,8 +332,7 @@ impl PianoRoll {
                         .get(ui_language()),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.agent.history.archived = archive;
-                        view.agent.history.close_menu();
+                        view.agent.select_history_tab(archive);
                         view.agent_operation(Operation::Archive(archive_id.clone(), archive), cx);
                     })),
                 )
@@ -421,8 +420,7 @@ impl PianoRoll {
                             palette().surface
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.agent.history.archived = archived;
-                            view.agent.history.close_menu();
+                            view.agent.select_history_tab(archived);
                             cx.notify();
                         }))
                     })),
@@ -465,6 +463,7 @@ impl PianoRoll {
             .child(
                 div()
                     .id("agent-conversation-list")
+                    .track_scroll(&self.agent.history_list_scroll)
                     .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()
@@ -735,10 +734,7 @@ impl PianoRoll {
                     failure_preview, tool_details, tool_mark, tool_title,
                 };
                 let title = tool_title(name, args);
-                failure = failure_preview(*ok, line, detail).map(|reason| {
-                    auris_i18n::messages::agent_interruption(&reason)
-                        .map_or(reason, |key| key.get(ui_language()).to_owned())
-                });
+                failure = failure_preview(*ok, line, detail, ui_language());
                 let key = if failure.is_some() {
                     Key::AgentTranscriptError
                 } else {
@@ -756,7 +752,7 @@ impl PianoRoll {
                         .as_ref()
                         .map(|(name, body)| (name, body))
                         .unwrap_or((&title, line));
-                    format!("{} {label} · {summary}", tool_mark(*ok, line))
+                    format!("{} {label} · {summary}", tool_mark(*ok, line, detail))
                 };
                 let body = if expanded.contains(&id) {
                     tool_details(args, detail, *ok, line, ui_language())

@@ -71,6 +71,24 @@ pub fn track_palette_label(language: Language, index: usize) -> &'static str {
     key.get(language)
 }
 
+/// Match every query word against settings labels in all supported languages.
+/// Frontends can include product names that are not localized labels.
+pub fn matches_settings(query: &str, keys: &[Key], names: &[&str]) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let haystack = keys
+        .iter()
+        .flat_map(|key| Language::ALL.map(|language| key.get(language)))
+        .chain(names.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| haystack.contains(&word.to_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

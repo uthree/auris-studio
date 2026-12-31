@@ -238,7 +238,7 @@ impl SingerPanel {
         let key = singer_labels::header_key(singing, self.take_state(editor, track))?;
         Some(
             div()
-                .text_size(px(11.))
+                .text_xs()
                 .truncate()
                 .text_color(gpui::rgb(if singing {
                     palette().accent_text

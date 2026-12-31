@@ -2341,6 +2341,34 @@ mod tests {
     }
 
     #[test]
+    fn only_midi_only_instruments_are_reported_untuned_after_a_scale_change() {
+        use crate::prelude::TuningPreset;
+        use auris_clap::testkit::{MIDI_TONE_ID, midi_instrument_library};
+
+        let (mut session, file) = session_with_instrument();
+        let midi_file = PathBuf::from("/auris/testkit/test-midi-tone.clap");
+        session
+            .hosted
+            .libraries
+            .insert(midi_file.clone(), midi_instrument_library());
+        let expressive = session.add_default_instrument_track("CLAP + MIDI").unwrap();
+        let midi = session.add_default_instrument_track("MIDI only").unwrap();
+        session
+            .set_hosted_instrument(expressive, &file, TONE_ID)
+            .unwrap();
+        session
+            .set_hosted_instrument(midi, &midi_file, MIDI_TONE_ID)
+            .unwrap();
+        assert!(session.tracks_playing_untuned().is_empty());
+        session.set_tuning_preset(TuningPreset::Edo(31)).unwrap();
+        assert_eq!(session.tracks_playing_untuned(), [midi]);
+        session.undo().unwrap();
+        assert!(session.tracks_playing_untuned().is_empty());
+        session.redo().unwrap();
+        assert_eq!(session.tracks_playing_untuned(), [midi]);
+    }
+
+    #[test]
     fn agent_hosted_controls_change_rendered_audio_and_undo_as_one_batch() {
         use crate::live_agent::{Command, InstrumentControl};
 

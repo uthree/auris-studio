@@ -291,15 +291,7 @@ impl Section {
 }
 
 fn matches(query: &str, keys: &[Key]) -> bool {
-    let haystack = keys
-        .iter()
-        .flat_map(|key| Language::ALL.map(|language| key.get(language)))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    query
-        .split_whitespace()
-        .all(|word| haystack.contains(&word.to_lowercase()))
+    auris_i18n::matches_settings(query, keys, &[])
 }
 
 impl SettingsWindow {

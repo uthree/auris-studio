@@ -528,6 +528,9 @@ impl PianoRoll {
         let content = content.when(self.panel == Panel::Sound, |content| {
             content.children(self.singer.active_job(editor, cx))
         });
+        if self.panel == Panel::Tracks {
+            editor.refresh_tuning_warnings();
+        }
         let content = match self.panel {
             #[cfg(target_os = "android")]
             Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
@@ -965,6 +968,16 @@ fn short_track_headers_prioritize_switches_only_when_stacked() {
     assert!(TrackHeaderLayout::timeline(false, 360., 168.) == Wide);
 }
 
+pub(super) fn tuning_badge(track: &crate::editor::TrackRow<'_>) -> Option<Div> {
+    track.untuned.then(|| {
+        div()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(rgb(palette().warning))
+            .child(Key::TrackUntunedBadge.get(ui_language()))
+    })
+}
+
 pub(super) fn track_header(
     editor: &Editor,
     track: &crate::editor::TrackRow<'_>,
@@ -1075,8 +1088,15 @@ pub(super) fn track_header(
                         .min_h(px(48.))
                         .child(
                             div()
-                                .truncate()
-                                .child(format!("{}   {}", index + 1, track.name)),
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(div().flex_1().min_w_0().truncate().child(format!(
+                                    "{}   {}",
+                                    index + 1,
+                                    track.name
+                                )))
+                                .children(tuning_badge(track)),
                         )
                         .children(if short { None } else { details.take() })
                         .on_click(cx.listener(move |view, _, _, cx| {
