@@ -1,5 +1,7 @@
 //! The Singing Synthesis page: VOICEVOX Engine, local voice models and the lyric dictionary.
 
+#[path = "voice_banks.rs"]
+mod voice_banks;
 use std::path::PathBuf;
 
 use auris_session::library::{
@@ -8,15 +10,24 @@ use auris_session::library::{
 
 use super::*;
 
-/// Registered VOICEVOX connection names across the standard and extra voice folders.
-pub(super) fn voicevox_connections(voice_paths: &[PathBuf]) -> Vec<String> {
+#[derive(Default)]
+pub(super) struct Registrations {
+    connections: Vec<String>,
+    banks: voice_banks::Banks,
+}
+
+/// Collect both sections in a single library scan.
+pub(super) fn registrations(voice_paths: &[PathBuf]) -> Registrations {
     let mut roots = voice_roots();
     roots.extend(voice_paths.iter().cloned());
-    installed_voices_in(&roots)
+    let entries = installed_voices_in(&roots);
+    let banks = voice_banks::Banks::from_entries(&entries);
+    let connections = entries
         .into_iter()
         .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
         .map(|(name, _)| name)
-        .collect()
+        .collect();
+    Registrations { connections, banks }
 }
 
 /// Summary line for the VOICEVOX library connection row.
@@ -59,7 +70,7 @@ impl SettingsWindow {
         let voicevox_connection = FormField::new(self.t(Key::VoicevoxConnectionHeading))
             .description(self.t(Key::VoicevoxConnectionNote))
             .note(voicevox_connections_text(
-                &self.voicevox_connections,
+                &self.registrations.connections,
                 self.language,
             ))
             .child(setup(
@@ -70,6 +81,7 @@ impl SettingsWindow {
 
         let local_backends = FormField::new(self.t(Key::SingingLocalBackends))
             .description(self.t(Key::SingingLocalBackendsNote))
+            .note(self.registrations.banks.summary(self.language))
             .child(
                 div()
                     .flex()

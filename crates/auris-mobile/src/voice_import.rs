@@ -7,16 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn missing_file(folder: &Path) -> Option<&'static str> {
-    ["sys.dic", "char.bin", "unk.dic", "matrix.bin"]
-        .into_iter()
-        .find(|name| {
-            !folder
-                .join(name)
-                .metadata()
-                .is_ok_and(|entry| entry.is_file() && entry.len() > 0)
-        })
-}
+use auris_session::voice_setup::missing_open_jtalk_file as missing_file;
 
 pub(super) fn dictionary(folder: &Path, lang: Language) -> Result<()> {
     if let Some(name) = missing_file(folder) {

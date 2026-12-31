@@ -718,6 +718,10 @@ impl PianoRoll {
             || !matches!(self.recovery.dialog, recovery::RecoveryDialog::Hidden)
             || self.reference_take.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
         {
             return;
         }
@@ -749,6 +753,10 @@ impl PianoRoll {
             || self.project_browser.open
             || self.project_browser.about.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
             || self.clip_processor.is_some()
         {
             return;
@@ -1173,12 +1181,69 @@ impl ConversationLayout {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutTarget {
+    Notes,
+    Clips,
+}
+
+// A mixer control is never a note editor. Only its visible arrangement
+// neighbour can own editing keys, and only after an explicit press.
+fn shortcut_target(
+    panel: Panel,
+    split: bool,
+    clips_active: bool,
+    track_list: bool,
+) -> Option<ShortcutTarget> {
+    match panel {
+        Panel::Arrangement => Some(ShortcutTarget::Clips),
+        Panel::Tracks if !track_list => Some(ShortcutTarget::Clips),
+        Panel::Roll | Panel::Mixer if split && clips_active => Some(ShortcutTarget::Clips),
+        Panel::Roll => Some(ShortcutTarget::Notes),
+        _ => None,
+    }
+}
+
+#[test]
+fn split_shortcuts_never_edit_hidden_clips_or_mixer_notes() {
+    use ShortcutTarget::*;
+    for active in [false, true] {
+        assert_eq!(
+            shortcut_target(Panel::Roll, false, active, false),
+            Some(Notes)
+        );
+        assert_eq!(shortcut_target(Panel::Mixer, false, active, false), None);
+        assert_eq!(shortcut_target(Panel::Tracks, false, active, true), None);
+        assert_eq!(
+            shortcut_target(Panel::Tracks, false, active, false),
+            Some(Clips)
+        );
+    }
+    assert_eq!(shortcut_target(Panel::Mixer, true, false, false), None);
+    assert_eq!(
+        shortcut_target(Panel::Roll, true, false, false),
+        Some(Notes)
+    );
+    for panel in [Panel::Roll, Panel::Mixer] {
+        assert_eq!(shortcut_target(panel, true, true, false), Some(Clips));
+    }
+}
+
 // Child controls may occlude the pane hitbox or consume the press. Observe
 // the visible bounds during capture without taking the gesture from them.
 fn split_focus_surface(clips: bool, cx: &Context<PianoRoll>) -> impl IntoElement + use<> {
     use crate::gpui::{DispatchPhase, MouseDownEvent, canvas};
-    let activate = std::rc::Rc::new(cx.listener(move |view, _: &(), _, cx| {
-        if view.split_clips_active != clips && view.parameter_choice.is_none() {
+    let activate = std::rc::Rc::new(cx.listener(move |view, _: &(), window, cx| {
+        if view.parameter_choice.is_some() {
+            return;
+        }
+        if (clips || view.panel == Panel::Roll) && !view.roll_focus.is_focused(window) {
+            #[cfg(target_os = "android")]
+            window.focus(&view.roll_focus, cx);
+            #[cfg(not(target_os = "android"))]
+            window.focus(&view.roll_focus);
+        }
+        if view.split_clips_active != clips {
             view.split_clips_active = clips;
             cx.notify();
         }
@@ -1684,6 +1749,10 @@ impl Render for PianoRoll {
             );
         let panes = tablet_panes(width, window.viewport_size().height - top - bottom);
         let split_available = matches!(self.panel, Panel::Roll | Panel::Mixer) && panes.is_some();
+        // Keep the split preference, but forget focus when its pane disappears.
+        if !split_available {
+            self.split_clips_active = false;
+        }
         let tabs = div()
             .flex()
             .flex_wrap()
@@ -1889,7 +1958,9 @@ impl Render for PianoRoll {
         // the event list return above, and focused controls keep their keys.
         let track_timeline = self.panel == Panel::Tracks && !self.arrangement.track_list;
         let panel = panel.when(
-            (track_timeline || matches!(self.panel, Panel::Roll | Panel::Arrangement))
+            (track_timeline
+                || matches!(self.panel, Panel::Roll | Panel::Arrangement)
+                || (split_available && self.split_arrangement))
                 && self.parameter_choice.is_none(),
             |panel| {
                 panel.track_focus(&self.roll_focus).on_key_down(cx.listener(
@@ -1902,10 +1973,15 @@ impl Render for PianoRoll {
                         let secondary = mods.secondary(cx);
                         #[cfg(not(target_os = "android"))]
                         let secondary = mods.secondary();
-                        let clips = matches!(view.panel, Panel::Tracks | Panel::Arrangement)
-                            || (split_available
-                                && view.split_arrangement
-                                && view.split_clips_active);
+                        let Some(target) = shortcut_target(
+                            view.panel,
+                            split_available && view.split_arrangement,
+                            view.split_clips_active,
+                            view.arrangement.track_list,
+                        ) else {
+                            return;
+                        };
+                        let clips = target == ShortcutTarget::Clips;
                         let Some(action) = roll_shortcut(
                             &event.keystroke.key,
                             secondary,
@@ -1968,16 +2044,14 @@ impl Render for PianoRoll {
             let pane = |id: &'static str, width, content: crate::gpui::AnyElement, clips: bool| {
                 div()
                     .id(id)
-                    .when(self.panel == Panel::Roll, |pane| {
-                        pane.border_1()
-                            .border_color(rgb(if self.split_clips_active == clips {
-                                palette().accent
-                            } else {
-                                palette().border
-                            }))
-                            .relative()
-                            .child(split_focus_surface(clips, cx))
-                    })
+                    .border_1()
+                    .border_color(rgb(if self.split_clips_active == clips {
+                        palette().accent
+                    } else {
+                        palette().border
+                    }))
+                    .relative()
+                    .child(split_focus_surface(clips, cx))
                     .flex()
                     .flex_col()
                     .flex_none()

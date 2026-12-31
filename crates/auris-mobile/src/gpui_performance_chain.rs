@@ -19,6 +19,8 @@ use auris_session::prelude::*;
 pub(super) struct State {
     expanded: std::collections::HashSet<(ClipId, PerformanceSlotId)>,
     adding: bool,
+    choices: Option<Target>,
+    help: Option<Target>,
     drag: Option<(Target, f32)>,
 }
 
@@ -84,6 +86,8 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
             .flex_1()
             .min_w_0()
             .on_click(cx.listener(move |view, _, _, cx| {
+                view.chain.choices = None;
+                view.chain.help = None;
                 labels::toggle_expanded(&mut view.chain.expanded, clip, id);
                 view.chain.cancel_drag();
                 cx.notify();
@@ -170,7 +174,7 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
                         .drag
                         .filter(|(t, _)| *t == target)
                         .map_or_else(|| slot.param_value(descriptor.id), |(_, v)| v);
-                    card = card.child(parameter(target, kind, descriptor, value, cx));
+                    card = card.child(parameter(target, kind, descriptor, value, state, cx));
                 }
             } else {
                 for label in labels::drum_contents(lang, slot) {
@@ -232,12 +236,16 @@ fn parameter(
     kind: PerformanceKind,
     d: ParamDescriptor,
     value: f32,
+    state: &State,
     cx: &Context<PianoRoll>,
 ) -> impl IntoElement {
     let lang = ui_language();
     let title = labels::performance_param_label(lang, kind, &d);
     let text = labels::format_performance_param(lang, kind, &d, value);
     let default = d.default;
+    let help = labels::parameter_help(lang, &d);
+    let showing_help = state.help == Some(target);
+    let choosing = state.choices == Some(target);
     let row = div()
         .id(("slot-param", d.id.0 as usize))
         .flex()
@@ -250,6 +258,18 @@ fn parameter(
                 .items_center()
                 .gap_1()
                 .child(div().flex_1().min_w_0().whitespace_normal().child(title))
+                .when(help.is_some(), |header| {
+                    header.child(
+                        button("slot-help", "?")
+                            .min_w(px(44.))
+                            .min_h(px(44.))
+                            .when(showing_help, |b| b.bg(rgb(palette().selected)))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.chain.help = (!showing_help).then_some(target);
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     action("reset", Key::MenuResetValue.get(lang).into())
                         .max_w(crate::gpui::relative(0.55))
@@ -257,28 +277,45 @@ fn parameter(
                             view.edit(|e| target.commit(e, default), cx)
                         })),
                 ),
-        );
+        )
+        .when_some(help.filter(|_| showing_help), |r, description| {
+            r.child(super::controls::parameter_help(description))
+        });
     match control_for(&d) {
-        ParamControl::Toggle => row.child(action("toggle", text).on_click(cx.listener(
-            move |view, _, _, cx| {
-                view.edit(|e| target.commit(e, if value >= 0.5 { 0. } else { 1. }), cx)
-            },
-        ))),
-        ParamControl::Choice => row.children(d.choices.iter().enumerate().map(|(index, item)| {
-            let label = labels::performance_choice_label(lang, kind, &d.key, item);
-            button_frame(("slot-option", index))
-                .h_auto()
-                .min_h(px(44.))
-                .py_1()
-                .rounded_lg()
-                .child(div().flex_1().min_w_0().whitespace_normal().child(label))
-                .when(value.round() == index as f32, |b| {
-                    b.bg(rgb(palette().selected))
-                })
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|e| target.commit(e, index as f32), cx)
+        ParamControl::Toggle => {
+            let next = d.next_discrete_value(value);
+            row.child(action("toggle", text).on_click(
+                cx.listener(move |view, _, _, cx| view.edit(|e| target.commit(e, next), cx)),
+            ))
+        }
+        ParamControl::Choice => row
+            .child(
+                disclosure_button("slot-choice", text, choosing)
+                    .w_full()
+                    .whitespace_normal()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.chain.choices = (!choosing).then_some(target);
+                        cx.notify();
+                    })),
+            )
+            .when(choosing, |row| {
+                row.children(d.choices.iter().enumerate().map(|(index, item)| {
+                    let label = labels::performance_choice_label(lang, kind, &d.key, item);
+                    button_frame(("slot-option", index))
+                        .h_auto()
+                        .min_h(px(44.))
+                        .py_1()
+                        .rounded_lg()
+                        .child(div().flex_1().min_w_0().whitespace_normal().child(label))
+                        .when(value.round() == index as f32, |b| {
+                            b.bg(rgb(palette().selected))
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.chain.choices = None;
+                            view.edit(|e| target.commit(e, index as f32), cx)
+                        }))
                 }))
-        })),
+            }),
         ParamControl::Slider => {
             let bar = div()
                 .id("slot-slider")
@@ -325,6 +362,63 @@ fn parameter(
 mod tests {
     use super::*;
     use auris_session::{Session, SessionOptions};
+
+    #[test]
+    fn performance_choices_show_translated_values_and_keep_stale_taps_out() {
+        use auris_i18n::Language;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        for kind in [
+            PerformanceKind::Harmonize,
+            PerformanceKind::Arpeggiate,
+            PerformanceKind::NoteRepeat,
+        ] {
+            let slot = editor
+                .performance_session()
+                .add_performance_slot(clip, kind)
+                .unwrap();
+            let descriptors = editor
+                .session()
+                .clip_performance_slots(clip)
+                .unwrap()
+                .last()
+                .unwrap()
+                .param_descriptors();
+            let mut count = 0;
+            for d in descriptors {
+                let help = labels::parameter_help(Language::Japanese, &d).unwrap();
+                assert_ne!(help.as_str(), &*d.description);
+                if !matches!(control_for(&d), ParamControl::Choice) {
+                    continue;
+                }
+                count += 1;
+                let target = Target {
+                    clip,
+                    slot,
+                    revision: editor.session().revision(),
+                    param: d.id,
+                };
+                let index = if d.default == 0. { 1 } else { 0 };
+                target.commit(&mut editor, index as f32).unwrap();
+                target.commit(&mut editor, d.default).unwrap();
+                let value = editor
+                    .session()
+                    .performance_param_value(clip, slot, d.id)
+                    .unwrap();
+                assert_eq!(value, index as f32);
+                for lang in [Language::Japanese, Language::English] {
+                    assert_eq!(
+                        labels::format_performance_param(lang, kind, &d, value),
+                        labels::performance_choice_label(lang, kind, &d.key, &d.choices[index])
+                    );
+                }
+            }
+            assert!(count >= 2);
+        }
+    }
 
     #[test]
     fn duplicate_processors_keep_ids_bypass_and_settings_across_project_round_trip() {
