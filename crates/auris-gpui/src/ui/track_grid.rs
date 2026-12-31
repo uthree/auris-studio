@@ -280,7 +280,6 @@ impl AurisApp {
             .flex_1()
             .min_w_0()
             .min_h(crate::dock::PanelLayout::MIN_ARRANGEMENT)
-            .bg(theme.surface)
             .when(self.track_grid.open, |workspace| workspace.child(controls))
             .child(content)
             .into_any_element()
