@@ -8,6 +8,7 @@ pub(super) enum Page {
     General,
     Agent,
     Singing,
+    Personalization { from_agent: bool },
 }
 
 impl PianoRoll {
@@ -16,6 +17,16 @@ impl PianoRoll {
         self.refresh_connections();
         self.settings_page = Some(Page::Singing);
         cx.notify();
+    }
+
+    pub(crate) fn open_personalization(&mut self, cx: &mut Context<Self>) {
+        if self.workshop.open || !matches!(self.settings_page, Some(Page::Agent | Page::General)) {
+            return;
+        }
+        self.settings_page = Some(Page::Personalization {
+            from_agent: self.in_agent_settings(),
+        });
+        self.load_personalization(cx);
     }
 
     pub(crate) fn in_agent_settings(&self) -> bool {
@@ -45,6 +56,15 @@ impl PianoRoll {
     pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_page = match page {
             Page::General => None,
+            Page::Personalization { from_agent } => {
+                if !self.leave_personalization() {
+                    Some(page)
+                } else if from_agent {
+                    Some(Page::Agent)
+                } else {
+                    Some(Page::General)
+                }
+            }
             Page::Agent if self.close_connection_overlay() => Some(Page::Agent),
             Page::Singing if self.singing_back() => Some(Page::Singing),
             Page::Singing | Page::Agent => Some(Page::General),
@@ -69,6 +89,7 @@ impl PianoRoll {
                 div().flex_1().min_w_0().text_lg().child(
                     match page {
                         Page::General => Key::Settings,
+                        Page::Personalization { .. } => Key::PreferenceHeading,
                         Page::Agent => Key::AgentPanel,
                         Page::Singing => Key::TabSinging,
                     }
@@ -82,6 +103,18 @@ impl PianoRoll {
             .min_h_0()
             .gap(px(12.))
             .child(header);
+        if matches!(page, Page::Personalization { .. }) {
+            return frame.child(
+                div()
+                    .id("settings-personalization")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.personalization_body(cx)),
+            );
+        }
         if page == Page::Agent {
             if let Some(results) = self.live_search_results(cx) {
                 return frame.child(results);
@@ -191,6 +224,12 @@ impl PianoRoll {
                         cx.notify();
                     }
                 })),
+            );
+        }
+        if !self.workshop.open {
+            content = content.child(
+                link("settings-personalization-link", Key::PreferenceHeading)
+                    .on_click(cx.listener(|v, _, _, cx| v.open_personalization(cx))),
             );
         }
         content = content.child(
