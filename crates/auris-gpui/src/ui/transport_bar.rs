@@ -506,20 +506,18 @@ impl AurisApp {
         // The tempo and the meter where the playhead is, not the ones the song opens in: the
         // timeline holds changes of both, so the readouts follow the playhead through them and
         // editing either turns the stretch being listened to.
-        let bpm = self.project().tempo_map.bpm_at(playhead);
-        let signature = self.project().signatures.signature_at(playhead);
-        let (chord, chord_color) = if let Some((_, live_name)) = self.live_midi_chord() {
-            (live_name, theme.accent_text)
-        } else {
-            let numeral = self.project().harmony.chords.numeral_at(playhead);
-            let chord_color = numeral.map_or(theme.text_faint, |numeral| {
-                theme.chord_color(numeral.degree)
-            });
-            let chord = numeral
-                .map(|numeral| numeral.name_in(self.project().harmony.keys.key_at(playhead)))
-                .unwrap_or_else(|| "—".to_string());
-            (chord, chord_color)
-        };
+        let super::transport_position::PlayheadContext {
+            bpm,
+            signature,
+            chord,
+            degree,
+        } = super::transport_position::playhead_context(self.project(), playhead);
+        let chord_color = degree.map_or(theme.text_faint, |degree| theme.chord_color(degree));
+        let (chord, chord_color) = super::transport_position::displayed_chord(
+            (chord, chord_color),
+            self.live_midi_chord().map(|(_, name)| name),
+            theme.accent_text,
+        );
         let grid_label = self.grid_label();
         let master = self.master_meter();
         let master_clipped = self.session.meters().master_clipped();
@@ -531,7 +529,7 @@ impl AurisApp {
         let input_db = self
             .session
             .input_is_open()
-            .then(|| gain_to_db(self.input_level));
+            .then(|| gain_to_db(self.input_meters.level));
         // The running take, if there is one. Read once here rather than three times below: the
         // clock, the trouble and whether the block exists at all are one answer.
         let take = crate::ui::recording_ui::take_display(
@@ -673,10 +671,10 @@ impl AurisApp {
                         // The input is drawn as one bar: its channels are each beside the track
                         // armed on them, and this says only whether anything is arriving.
                         MeterReading {
-                            peaks: [self.input_level; 2],
+                            peaks: [self.input_meters.level; 2],
                             stereo: false,
                         },
-                        self.input_clipped,
+                        self.input_meters.clipped,
                         meter_width,
                         &theme,
                     )

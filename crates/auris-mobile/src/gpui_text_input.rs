@@ -92,6 +92,7 @@ pub(super) fn update_chord(id: i32, name: &str) -> Result<(), String> {
 enum Entry {
     Chord(i32),
     Text,
+    PlaybackTiming,
     MidiNote,
     Secret,
     Advancing { has_next: bool },
@@ -105,6 +106,20 @@ pub(super) fn request_text(
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     request(&title.into().0, value, multiline, Entry::Text, None)
+}
+
+/// The timing dialog temporarily takes window focus while the transport keeps running.
+pub(super) fn request_playback_timing(
+    title: Key,
+    value: &str,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(
+        &DialogTitle::from(title).0,
+        value,
+        false,
+        Entry::PlaybackTiming,
+        None,
+    )
 }
 
 pub(super) fn request_midi_note(
@@ -384,6 +399,11 @@ fn request(
                     ],
                 )?;
                 return Ok(());
+            }
+            if matches!(entry, Entry::PlaybackTiming) {
+                // Only suppress the dialog's LostFocus. Activity pause and audio focus loss
+                // still stop playback. finishTextInput and the error path clear the flag.
+                mobile_jni::set_live_input_overlay(true);
             }
             env.call_method(
                 &activity,

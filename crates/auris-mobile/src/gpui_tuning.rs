@@ -7,7 +7,8 @@ use crate::{
 use auris_i18n::{Key, messages};
 use auris_session::prelude::Ticks;
 
-pub(super) fn controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn controls(editor: &mut Editor, cx: &Context<PianoRoll>) -> Div {
+    let count = editor.refresh_tuning_warnings();
     let lang = ui_language();
     let session = editor.session();
     let tuning = session.tuning();
@@ -48,6 +49,24 @@ pub(super) fn controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
                 lang,
                 tuning_ui::tuning_name(tuning, lang),
             ))
+            .when(count > 0, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .flex_shrink_0()
+                        .child(messages::tuning_untuned_tracks(lang, count))
+                        .child(Key::TrackUntunedTip.get(lang))
+                        .children(
+                            editor
+                                .track_rows()
+                                .enumerate()
+                                .filter(|(_, row)| row.untuned)
+                                .map(|(index, row)| format!("{}   {}", index + 1, row.name)),
+                        ),
+                )
+            })
             .child(choices);
     #[cfg(target_os = "android")]
     let panel = {
@@ -156,6 +175,6 @@ impl PianoRoll {
 }
 
 fn status(editor: &mut Editor) -> String {
-    let count = editor.untuned_track_count();
+    let count = editor.refresh_tuning_warnings();
     tuning_ui::status(editor.session().tuning(), count, ui_language())
 }

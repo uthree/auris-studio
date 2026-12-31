@@ -925,6 +925,7 @@ pub(super) struct AgentPanel {
     preview_window: crate::agent_limits::TranscriptWindow,
     scroll: ScrollHandle,
     expanded_message: Vec<u64>,
+    history_list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     preview_expanded: Vec<u64>,
     resume_conversation: Option<String>,
@@ -1115,6 +1116,7 @@ impl AgentPanel {
             preview_window: Default::default(),
             scroll: ScrollHandle::new(),
             expanded_message: Vec::new(),
+            history_list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             preview_expanded: Vec::new(),
             resume_conversation: None,
@@ -1413,7 +1415,10 @@ impl AgentPanel {
         }
         if matches!(input, Input::Search) {
             self.history.close_menu();
-            self.history.search = value.to_owned();
+            if self.history.search != value {
+                self.history_list_scroll.set_offset(Default::default());
+                self.history.search = value.to_owned();
+            }
             return Ok(());
         }
         if matches!(input, Input::RelayToken) {
@@ -2593,6 +2598,14 @@ impl AgentPanel {
             _ => {}
         }
         Ok(())
+    }
+
+    fn select_history_tab(&mut self, archived: bool) {
+        self.history.close_menu();
+        if self.history.archived != archived {
+            self.history.archived = archived;
+            self.history_list_scroll.set_offset(Default::default());
+        }
     }
 
     fn poll_connection_input(&mut self) {

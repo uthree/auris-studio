@@ -73,17 +73,8 @@ fn window_context(claimed: bool, playing: bool) -> gpui::KeyContext {
 /// out from it: a peak-hold has to know how long ago it last looked.
 const REPAINT_INTERVAL: Duration = Duration::from_millis(33);
 
-/// A peak meter's reading after `elapsed`, given the loudest sample heard in that time.
-///
-/// A rise is instant and a fall is not. `Session::input_peak` hands over the peak of one tick and
-/// then forgets it, so a bar drawn straight from it would drop to nothing in any tick that caught
-/// no audio block — a held note flickering at thirty hertz. Falling at the rate the engine's own
-/// meters fall is what makes the input read like the meters beside it rather than like a
-/// different instrument.
-fn fallen_peak(held: f32, peak: f32, elapsed: Duration) -> f32 {
-    let db = MeterBank::FALL_DB_PER_SECOND * elapsed.as_secs_f32();
-    peak.max(held * 10f32.powf(-db / 20.0))
-}
+#[cfg(test)]
+use crate::ui::recording_ui::fallen_peak;
 
 /// What the window should do about the open project's file on disk, asked on a slow tick.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1580,7 +1571,7 @@ pub struct AurisApp {
     /// The tracks playing every note on the nearest semitone, and the revision that was asked
     /// under: the answer means asking each hosted plugin what it speaks, which is not a question
     /// for thirty repaints a second. See [`AurisApp::track_plays_untuned`].
-    pub(crate) untuned_tracks: (u64, Vec<TrackId>),
+    pub(crate) untuned_tracks: crate::ui::untuned::UntunedTracks,
     /// The background re-render keeping voiced singer tracks abreast of their notes.
     ///
     /// Editing the score is the ask; this is the performer noticing. The repaint timer
@@ -1843,25 +1834,8 @@ pub struct AurisApp {
     /// When the file on disk was last compared against the session, for throttling the
     /// check to well below the repaint rate. `None` before the first look.
     pub(crate) last_disk_watch: Option<std::time::Instant>,
-    /// What the input meter is currently reading, as a linear peak.
-    ///
-    /// Held here rather than asked for while drawing, because `Session::input_peak` forgets what
-    /// it hands back: it is a peak-hold, and a second reader would take half the peaks off the
-    /// first. It is read exactly once per repaint tick — see [`Self::sample_input_level`] — and
-    /// the meter draws this.
-    pub(crate) input_level: f32,
-    /// Whether the input has touched full scale since the indicator was last cleared.
-    pub(crate) input_clipped: bool,
-    /// The same reading, one per input channel, for the meter beside an armed track.
-    ///
-    /// A second buffer rather than a second look at the first: the device-wide peak and the
-    /// per-channel peaks are separate accumulators that each reset on read, so both are taken
-    /// once per tick and held here for whoever draws them.
-    pub(crate) input_levels: Vec<f32>,
-    /// Which of those channels have touched full scale since the indicators were last put out.
-    pub(crate) input_clips: Vec<bool>,
-    /// This tick's per-channel peaks, kept only so that taking them allocates once.
-    pub(crate) input_peaks: Vec<f32>,
+    /// Device and armed input readings sampled once per repaint tick.
+    pub(crate) input_meters: crate::ui::recording_ui::InputMeters,
     /// Which tracks have an automation lane showing, and on which parameter.
     ///
     /// Presentation rather than document: what a lane *holds* is saved, but which one you happen
@@ -2257,7 +2231,7 @@ impl AurisApp {
             export: None,
             sung_badges: std::collections::HashMap::new(),
             sung_badges_revision: 0,
-            untuned_tracks: (u64::MAX, Vec::new()),
+            untuned_tracks: Default::default(),
             auto_sing: None,
             auto_sing_seen: (0, std::time::Instant::now()),
             sung_failures: std::collections::HashMap::new(),
@@ -2362,11 +2336,7 @@ impl AurisApp {
             status_failed: false,
             external_change: None,
             last_disk_watch: None,
-            input_level: 0.0,
-            input_clipped: false,
-            input_levels: Vec::new(),
-            input_clips: Vec::new(),
-            input_peaks: Vec::new(),
+            input_meters: Default::default(),
             library_search: String::new(),
             library_search_input: crate::ui::text_input::MirroredInput::new(
                 cx,
@@ -3089,48 +3059,13 @@ impl AurisApp {
     }
 
     /// Takes this tick's input peak and folds it into the reading the meter draws.
-    ///
-    /// Called from the repaint loop and nowhere else. See [`Self::input_level`].
     pub(crate) fn sample_input_level(&mut self) {
-        let peak = self.session.input_peak();
-        // The input's clip latch is kept here rather than in the engine's meter bank, because
-        // the input is not in the graph the bank measures: it is the device, upstream of
-        // everything. The peak this reads is a held maximum rather than a falling one, so a
-        // sample that touched full scale between two ticks is still in it.
-        self.input_clipped |= peak >= 1.0;
-        self.input_level = fallen_peak(self.input_level, peak, REPAINT_INTERVAL);
-
-        // And the same for each channel, which is what a meter beside an armed track draws. The
-        // buffer is the session's to fill and ours to keep, so it is resized by the device rather
-        // than by us — and the readings beside it have to follow, or a device swapped for a wider
-        // one would leave every track reading the last one's channels.
-        self.session.take_input_peaks(&mut self.input_peaks);
-        self.input_levels.resize(self.input_peaks.len(), 0.0);
-        self.input_clips.resize(self.input_peaks.len(), false);
-        for (channel, peak) in self.input_peaks.iter().enumerate() {
-            self.input_clips[channel] |= *peak >= 1.0;
-            self.input_levels[channel] =
-                fallen_peak(self.input_levels[channel], *peak, REPAINT_INTERVAL);
-        }
+        self.input_meters.sample(&self.session, REPAINT_INTERVAL);
     }
 
-    /// What the meter beside `track` reads, while it is armed and a device is open.
-    ///
-    /// `None` for a track that is not armed and whenever nothing is listening, which is what
-    /// decides whether the meter is drawn at all: a bar reading silence beside every audio track
-    /// in the project would say the interface was dead.
+    /// What the meter beside an armed track reads while the device is open.
     pub(crate) fn input_level_for(&self, track: TrackId) -> Option<(f32, bool)> {
-        if !self.session.input_is_open() {
-            return None;
-        }
-        let input = self.session.track_arm(track)?;
-        let clipped = self
-            .input_clips
-            .iter()
-            .skip(input.first)
-            .take(input.count)
-            .any(|clipped| *clipped);
-        Some((input_level_of(&self.input_levels, input), clipped))
+        self.input_meters.for_track(&self.session, track)
     }
 
     /// Puts out every clip indicator, on the meters and on the input.
@@ -3140,13 +3075,12 @@ impl AurisApp {
     /// when somebody looks up from the keyboard.
     pub(crate) fn clear_clipping(&mut self) {
         self.session.meters().clear_clipped();
-        self.input_clipped = false;
-        self.input_clips.fill(false);
+        self.input_meters.clear_clipping();
     }
 
     /// Whether anything anywhere is showing a clip.
     pub(crate) fn anything_clipped(&self) -> bool {
-        self.input_clipped || self.session.meters().anything_clipped()
+        self.input_meters.clipped || self.session.meters().anything_clipped()
     }
 
     /// What the master meter reads: both sides, and whether they have been carrying different

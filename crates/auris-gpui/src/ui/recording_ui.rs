@@ -3,7 +3,98 @@
 use auris_i18n::{Key, Language, messages};
 use auris_session::prelude::{AudioDeviceInfo, AudioPreferences};
 use auris_session::prelude::{InputChannels, RecordingReport, RecordingStatus, Seconds};
+use auris_session::prelude::{MeterBank, Session, TrackId, input_level_of};
 use auris_session::session::MonitorStatus;
+use std::time::Duration;
+
+/// A peak meter's reading after `elapsed`, given the loudest sample heard in that time.
+///
+/// A rise is instant and a fall is not. `Session::input_peak` hands over the peak of one tick and
+/// then forgets it, so a bar drawn straight from it would drop to nothing in any tick that caught
+/// no audio block — a held note flickering at thirty hertz. Falling at the rate the engine's own
+/// meters fall is what makes the input read like the meters beside it rather than like a
+/// different instrument.
+pub(crate) fn fallen_peak(held: f32, peak: f32, elapsed: Duration) -> f32 {
+    let db = MeterBank::FALL_DB_PER_SECOND * elapsed.as_secs_f32();
+    peak.max(held * 10f32.powf(-db / 20.0))
+}
+
+/// One reader for the reset-on-read device peak and each independent channel peak.
+#[derive(Default)]
+pub(crate) struct InputMeters {
+    /// Device-wide falling peak.
+    pub(crate) level: f32,
+    /// Full scale has been reached since the last manual reset.
+    pub(crate) clipped: bool,
+    peaks: Vec<f32>,
+    levels: Vec<f32>,
+    clips: Vec<bool>,
+}
+
+impl InputMeters {
+    /// Poll once on the UI thread, even when recording and monitoring together.
+    pub(crate) fn sample(&mut self, session: &Session, elapsed: Duration) {
+        let peak = session.input_peak();
+        session.take_input_peaks(&mut self.peaks);
+        self.update(peak, elapsed);
+    }
+
+    fn update(&mut self, peak: f32, elapsed: Duration) {
+        self.clipped |= peak >= 1.;
+        self.level = fallen_peak(self.level, peak, elapsed);
+        self.levels.resize(self.peaks.len(), 0.);
+        self.clips.resize(self.peaks.len(), false);
+        for (channel, &value) in self.peaks.iter().enumerate() {
+            self.clips[channel] |= value >= 1.;
+            self.levels[channel] = fallen_peak(self.levels[channel], value, elapsed);
+        }
+    }
+
+    /// An implicit record target has no dedicated input meter.
+    pub(crate) fn for_track(&self, session: &Session, track: TrackId) -> Option<(f32, bool)> {
+        if !session.input_is_open() {
+            return None;
+        }
+        Some(self.reading(session.track_arm(track)?))
+    }
+
+    fn reading(&self, input: InputChannels) -> (f32, bool) {
+        let clipped = self
+            .clips
+            .iter()
+            .skip(input.first)
+            .take(input.count)
+            .any(|&clip| clip);
+        (input_level_of(&self.levels, input), clipped)
+    }
+
+    /// Clear latches without disturbing the falling readings.
+    pub(crate) fn clear_clipping(&mut self) {
+        self.clipped = false;
+        self.clips.fill(false);
+    }
+}
+
+#[test]
+fn armed_meters_isolate_channels_and_hold_clips_until_cleared() {
+    let mut meters = InputMeters::default();
+    let tick = Duration::from_millis(33);
+    meters.peaks = vec![0.25, 0.5, 1., 0.];
+    meters.update(1., tick);
+    assert_eq!(meters.reading(InputChannels::mono(0)), (0.25, false));
+    assert_eq!(meters.reading(InputChannels::stereo(0)), (0.5, false));
+    assert_eq!(meters.reading(InputChannels::stereo(2)), (1., true));
+    meters.peaks.fill(0.);
+    meters.update(0., tick);
+    let (level, clipped) = meters.reading(InputChannels::mono(2));
+    assert!(clipped && meters.clipped && level > 0. && level < 1.);
+    meters.clear_clipping();
+    assert_eq!(meters.reading(InputChannels::mono(2)), (level, false));
+    assert!(!meters.clipped);
+    meters.peaks.truncate(2);
+    meters.update(0., tick);
+    assert_eq!(meters.reading(InputChannels::stereo(2)), (0., false));
+}
 
 /// Distinguish a deferred stream from an output that could not be opened.
 pub(crate) fn output_line(

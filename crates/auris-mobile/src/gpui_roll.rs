@@ -425,6 +425,10 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     settings_page: Option<settings::Page>,
     #[cfg(target_os = "android")]
+    settings_query: String,
+    #[cfg(target_os = "android")]
+    settings_search_height: Option<i32>,
+    #[cfg(target_os = "android")]
     pub(super) startup_open: bool,
     #[cfg(target_os = "android")]
     startup_from_editor: bool,
@@ -487,6 +491,8 @@ pub(super) struct PianoRoll {
     playhead: Option<Ticks>,
     count_in_beats: u32,
     transport_open: bool,
+    #[cfg(target_os = "android")]
+    last_clipped: bool,
     panel: Panel,
     soundfonts: soundfonts::SoundFontBrowser,
     lane_page: Option<(TrackId, usize)>,
@@ -867,6 +873,10 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             settings_page: None,
             #[cfg(target_os = "android")]
+            settings_query: String::new(),
+            #[cfg(target_os = "android")]
+            settings_search_height: None,
+            #[cfg(target_os = "android")]
             startup_open: projects.is_some(),
             #[cfg(target_os = "android")]
             startup_from_editor: false,
@@ -962,6 +972,8 @@ impl PianoRoll {
             playhead: None,
             count_in_beats: 0,
             transport_open: false,
+            #[cfg(target_os = "android")]
+            last_clipped: false,
             panel,
             soundfonts: soundfonts::SoundFontBrowser::default(),
             lane_page: None,

@@ -14,7 +14,7 @@ impl AurisApp {
     /// Says what the tuning now is, on the status line, and which tracks will not follow it.
     pub(crate) fn announce_tuning(&mut self) {
         let lang = self.language();
-        let count = self.session.tracks_playing_untuned().len();
+        let count = self.untuned_tracks.refresh(&mut self.session).len();
         let line = crate::ui::tuning_ui::status(self.session.tuning(), count, lang);
         self.set_status(line);
     }
@@ -22,11 +22,8 @@ impl AurisApp {
     /// Whether `track`'s instrument plays every note on the nearest semitone in this tuning —
     /// which its header says for as long as it is so.
     pub(crate) fn track_plays_untuned(&mut self, track: TrackId) -> bool {
-        let revision = self.session.revision();
-        if self.untuned_tracks.0 != revision {
-            self.untuned_tracks = (revision, self.session.tracks_playing_untuned());
-        }
-        self.untuned_tracks.1.contains(&track)
+        self.untuned_tracks.refresh(&mut self.session);
+        self.untuned_tracks.contains(self.session.revision(), track)
     }
 
     /// Asks for a Scala file and makes the document's tuning from it: a scale (`.scl`), or a
