@@ -1284,34 +1284,34 @@ fn split_focus_surface(clips: bool, cx: &Context<PianoRoll>) -> impl IntoElement
     .size_full()
 }
 
-// A larger font wraps the project controls, transport and tabs sooner.
-// Budget for the extra button height across the wrapped rows before
-// deciding whether the editor needs the single scrolling toolbar.
+fn button_height(rem: crate::gpui::Pixels) -> crate::gpui::Pixels {
+    px(TOUCH_TARGET).max(rem * BUTTON_MIN_REMS)
+}
+
+// Allow for three toolbar rows on wide screens and up to eight when wrapped.
+// At large text sizes the home and transport groups also wrap earlier.
 fn compact_navigation(
     width: crate::gpui::Pixels,
     height: crate::gpui::Pixels,
     rem: crate::gpui::Pixels,
 ) -> bool {
-    let extra = (rem * BUTTON_MIN_REMS - px(BUTTON_HEIGHT_PX)).max(px(0.));
+    let button = button_height(rem);
     let narrow = width < (rem * (500. / 16.)).max(px(500.));
-    // At large text sizes a narrow phone also wraps the home and transport
-    // groups onto separate lines, even when the button height barely changes.
     let wrap = (rem - px(16.)).max(px(0.)) * 4.;
-    height < px(420.) + extra * 3. || (narrow && height < px(640.) + extra * 8. + wrap)
+    height < px(312.) + button * 3. || (narrow && height < px(352.) + button * 8. + wrap)
 }
 
 #[test]
-fn navigation_reserves_editor_space_at_large_text_sizes() {
+fn navigation_reserves_editor_space_for_touch_targets_and_large_text() {
     let compact = |w, h, rem| compact_navigation(px(w), px(h), px(rem));
-    assert!(!compact(500., 420., 16.));
-    assert!(compact(499., 639., 16.));
-    assert!(!compact(340., 640., 16.));
-    // 360 x 800 phone with horizontal padding and Android system bars.
-    assert!(compact(340., 736., 28.));
-    assert!(!compact(340., 736., 24.));
+    assert!(compact(740., 340., 16.));
+    assert!(!compact(500., 456., 16.));
+    assert!(compact(340., 735., 16.));
+    assert!(!compact(340., 736., 16.));
+    assert!(compact(340., 736., 24.));
     assert!(compact(640., 610., 24.));
     assert!(!compact(1100., 600., 28.));
-    assert!(compact(1100., 440., 28.));
+    assert!(compact(1100., 460., 32.));
 }
 
 // Measure in logical pixels. The same width drives note painting and hit testing.
@@ -1724,7 +1724,7 @@ impl Render for PianoRoll {
             .flex()
             .items_center()
             .justify_between()
-            .when(compact, |row| row.h(px(44.)))
+            .when(compact, |row| row.h(px(TOUCH_TARGET)))
             .when(!compact, |row| {
                 row.flex_wrap().flex_none().gap(px(4.)).py(px(4.))
             })
@@ -1867,7 +1867,7 @@ impl Render for PianoRoll {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .h(px(46.))
+                            .h(px(TOUCH_TARGET + 2.))
                             .min_h(crate::gpui::rems(1.9))
                             .overflow_x_scroll()
                             .child(strip.flex_none()),
@@ -2181,7 +2181,7 @@ pub(super) fn disclosure_button(
     #[cfg(not(target_os = "android"))]
     let chevron = div().child(if expanded { "⌄" } else { "›" });
     button(id, "")
-        .min_h(px(44.))
+        .min_h(px(TOUCH_TARGET))
         .h_auto()
         .flex_shrink_0()
         .child(
@@ -2197,7 +2197,7 @@ pub(super) fn disclosure_button(
 #[cfg(target_os = "android")]
 fn filter_chip(id: SharedString, label: String) -> Stateful<Div> {
     button_frame(id)
-        .min_h(px(44.))
+        .min_h(px(TOUCH_TARGET))
         .max_w_full()
         .gap(px(6.))
         .child(div().min_w_0().truncate().child(label))
@@ -2224,14 +2224,15 @@ fn panel_message(message: SharedString) -> Stateful<Div> {
         .child(message)
 }
 
-const BUTTON_HEIGHT_PX: f32 = 36.;
+const TOUCH_TARGET: f32 = 48.;
 const BUTTON_MIN_REMS: f32 = 1.65;
 
 fn button_frame(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.))
-        .h(px(BUTTON_HEIGHT_PX))
+        .min_w(px(TOUCH_TARGET))
+        .h(px(TOUCH_TARGET))
         .min_h(crate::gpui::rems(BUTTON_MIN_REMS))
         .flex()
         .items_center()
