@@ -1694,6 +1694,18 @@ impl VoicevoxBackend {
     }
 }
 
+/// First missing or empty file required by the Open JTalk dictionary.
+pub fn missing_open_jtalk_file(folder: &Path) -> Option<&'static str> {
+    ["sys.dic", "char.bin", "unk.dic", "matrix.bin"]
+        .into_iter()
+        .find(|name| {
+            !folder
+                .join(name)
+                .metadata()
+                .is_ok_and(|entry| entry.is_file() && entry.len() > 0)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
