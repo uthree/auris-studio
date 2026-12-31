@@ -109,7 +109,7 @@ impl AurisApp {
         _kind: PerformanceKind,
         descriptor: &ParamDescriptor,
     ) -> Option<String> {
-        self.param_description(descriptor)
+        crate::ui::performance_slots::parameter_help(self.language, descriptor)
     }
 
     /// Display label for one parameter of a performance processor.

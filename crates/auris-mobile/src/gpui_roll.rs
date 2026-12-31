@@ -716,6 +716,10 @@ impl PianoRoll {
             || !matches!(self.recovery.dialog, recovery::RecoveryDialog::Hidden)
             || self.reference_take.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
         {
             return;
         }
@@ -747,6 +751,10 @@ impl PianoRoll {
             || self.project_browser.open
             || self.project_browser.about.is_some()
             || self.workshop.open
+            || matches!(
+                self.settings_page,
+                Some(settings::Page::Personalization { .. })
+            )
             || self.clip_processor.is_some()
         {
             return;
@@ -1169,12 +1177,69 @@ impl ConversationLayout {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutTarget {
+    Notes,
+    Clips,
+}
+
+// A mixer control is never a note editor. Only its visible arrangement
+// neighbour can own editing keys, and only after an explicit press.
+fn shortcut_target(
+    panel: Panel,
+    split: bool,
+    clips_active: bool,
+    track_list: bool,
+) -> Option<ShortcutTarget> {
+    match panel {
+        Panel::Arrangement => Some(ShortcutTarget::Clips),
+        Panel::Tracks if !track_list => Some(ShortcutTarget::Clips),
+        Panel::Roll | Panel::Mixer if split && clips_active => Some(ShortcutTarget::Clips),
+        Panel::Roll => Some(ShortcutTarget::Notes),
+        _ => None,
+    }
+}
+
+#[test]
+fn split_shortcuts_never_edit_hidden_clips_or_mixer_notes() {
+    use ShortcutTarget::*;
+    for active in [false, true] {
+        assert_eq!(
+            shortcut_target(Panel::Roll, false, active, false),
+            Some(Notes)
+        );
+        assert_eq!(shortcut_target(Panel::Mixer, false, active, false), None);
+        assert_eq!(shortcut_target(Panel::Tracks, false, active, true), None);
+        assert_eq!(
+            shortcut_target(Panel::Tracks, false, active, false),
+            Some(Clips)
+        );
+    }
+    assert_eq!(shortcut_target(Panel::Mixer, true, false, false), None);
+    assert_eq!(
+        shortcut_target(Panel::Roll, true, false, false),
+        Some(Notes)
+    );
+    for panel in [Panel::Roll, Panel::Mixer] {
+        assert_eq!(shortcut_target(panel, true, true, false), Some(Clips));
+    }
+}
+
 // Child controls may occlude the pane hitbox or consume the press. Observe
 // the visible bounds during capture without taking the gesture from them.
 fn split_focus_surface(clips: bool, cx: &Context<PianoRoll>) -> impl IntoElement + use<> {
     use crate::gpui::{DispatchPhase, MouseDownEvent, canvas};
-    let activate = std::rc::Rc::new(cx.listener(move |view, _: &(), _, cx| {
-        if view.split_clips_active != clips && view.parameter_choice.is_none() {
+    let activate = std::rc::Rc::new(cx.listener(move |view, _: &(), window, cx| {
+        if view.parameter_choice.is_some() {
+            return;
+        }
+        if (clips || view.panel == Panel::Roll) && !view.roll_focus.is_focused(window) {
+            #[cfg(target_os = "android")]
+            window.focus(&view.roll_focus, cx);
+            #[cfg(not(target_os = "android"))]
+            window.focus(&view.roll_focus);
+        }
+        if view.split_clips_active != clips {
             view.split_clips_active = clips;
             cx.notify();
         }
@@ -1558,18 +1623,32 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.curve_lane.menu {
             return panel
-                .child(self.render_curve_menu(cx))
+                .child(self.render_curve_menu(window.rem_size(), cx))
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open && width < px(900.) {
+        if self.panel == Panel::Roll && self.event_list_visible() && width < px(900.) {
             return panel
-                .child(self.render_event_list(width, true, cx))
+                .child(self.render_event_list(width, window, true, cx))
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.curve_lane.shown.is_some() && compact {
+        // With curve strips open, the full transport and four tool rows can
+        // crowd out the keyboard even above the usual compact breakpoint.
+        let compact = compact
+            || (self.panel == Panel::Roll
+                && self.grid.source_curves_visible()
+                && !self.event_list_visible()
+                && window.viewport_size().height - top - bottom < px(600.));
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.grid.source_curves_visible() && compact {
+            let (font, height) = ruler_labels::event_metrics(window.rem_size().into());
             let tools = div()
+                .id("curve-navigation")
+                .min_w_0()
+                .flex_shrink_0()
+                .overflow_x_scroll()
+                .text_size(px(font))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1579,12 +1658,15 @@ impl Render for PianoRoll {
                         "curve-projects",
                         auris_i18n::Key::MobileProjects.get(ui_language()),
                     )
-                    .rounded(px(5.))
+                    .flex_shrink_0()
+                    .min_h(px(height))
                     .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                 )
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .child(auris_i18n::Key::PianoRoll.get(ui_language())),
                 )
                 .child(
@@ -1596,15 +1678,19 @@ impl Render for PianoRoll {
                             auris_i18n::Key::MobilePlay.get(ui_language())
                         },
                     )
+                    .flex_shrink_0()
+                    .min_h(px(height))
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
                 )
                 .child(
                     button("curve-save", auris_i18n::Key::CmdSave.get(ui_language()))
-                        .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
+                        .flex_shrink_0()
+                        .min_h(px(height))
+                        .on_click(cx.listener(|view, _, _, cx| view.save_from_toolbar(cx))),
                 );
             return panel
                 .child(tools)
-                .child(self.render_grid(window.rem_size(), width, compact, cx))
+                .child(self.render_grid(window.rem_size(), width, compact, None, cx))
                 .children(self.message.clone().map(panel_message));
         }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
@@ -1659,6 +1745,10 @@ impl Render for PianoRoll {
             );
         let panes = tablet_panes(width, window.viewport_size().height - top - bottom);
         let split_available = matches!(self.panel, Panel::Roll | Panel::Mixer) && panes.is_some();
+        // Keep the split preference, but forget focus when its pane disappears.
+        if !split_available {
+            self.split_clips_active = false;
+        }
         let tabs = div()
             .flex()
             .flex_wrap()
@@ -1667,7 +1757,7 @@ impl Render for PianoRoll {
             .children(split_available.then(|| {
                 let active = self.split_arrangement;
                 #[cfg(target_os = "android")]
-                let active = active && (self.panel != Panel::Roll || !self.event_list.open);
+                let active = active && (self.panel != Panel::Roll || !self.event_list_visible());
                 button(
                     "roll-arrangement-split",
                     auris_i18n::Key::MobileSplitArrangement.get(ui_language()),
@@ -1683,7 +1773,7 @@ impl Render for PianoRoll {
                     #[cfg(target_os = "android")]
                     {
                         if view.panel == Panel::Roll {
-                            view.event_list.open = false;
+                            view.set_event_list(false);
                         }
                         if active {
                             view.spectrograms.cancel_render();
@@ -1732,7 +1822,7 @@ impl Render for PianoRoll {
             )
             .child(div().flex_1().min_w_0().truncate().child(
                 _editor.document().file_stem().map_or_else(
-                    || "Project".into(),
+                    || auris_i18n::Key::DocumentUntitled.get(ui_language()).into(),
                     |name| name.to_string_lossy().into_owned(),
                 ),
             ))
@@ -1748,7 +1838,12 @@ impl Render for PianoRoll {
                 .child(toolbar.flex_none())
                 .child(tabs.flex_nowrap().flex_none().pb(px(0.)));
             #[cfg(target_os = "android")]
-            let strip = strip.child(projects.flex_none().w(px(300.)).pb(px(0.)));
+            let strip = strip.child(
+                projects
+                    .flex_none()
+                    .w((window.rem_size() * (300. / 16.)).max(px(300.)))
+                    .pb(px(0.)),
+            );
             let navigation = div().flex().items_center().flex_none().gap(px(4.));
             #[cfg(target_os = "android")]
             let navigation = navigation.child(self.settings_button(cx));
@@ -1808,11 +1903,15 @@ impl Render for PianoRoll {
             return panel.child(self.render_automation_choices(cx));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open {
+        if self.panel == Panel::Roll && self.event_list_visible() {
+            let table_width = px(ruler_labels::event_pane_width(
+                width.into(),
+                window.rem_size().into(),
+            ));
             let table = self
-                .render_event_list(px(370.), false, cx)
+                .render_event_list(table_width, window, false, cx)
                 .flex_none()
-                .w(px(370.));
+                .w(table_width);
             return panel
                 .child(
                     div().relative().flex_1().min_h_0().child(
@@ -1823,8 +1922,9 @@ impl Render for PianoRoll {
                             .gap(px(8.))
                             .child(self.render_grid(
                                 window.rem_size(),
-                                width - px(378.),
+                                width - table_width - px(8.),
                                 compact,
+                                None,
                                 cx,
                             ))
                             .child(table),
@@ -1854,7 +1954,9 @@ impl Render for PianoRoll {
         // the event list return above, and focused controls keep their keys.
         let track_timeline = self.panel == Panel::Tracks && !self.arrangement.track_list;
         let panel = panel.when(
-            (track_timeline || matches!(self.panel, Panel::Roll | Panel::Arrangement))
+            (track_timeline
+                || matches!(self.panel, Panel::Roll | Panel::Arrangement)
+                || (split_available && self.split_arrangement))
                 && self.parameter_choice.is_none(),
             |panel| {
                 panel.track_focus(&self.roll_focus).on_key_down(cx.listener(
@@ -1867,10 +1969,15 @@ impl Render for PianoRoll {
                         let secondary = mods.secondary(cx);
                         #[cfg(not(target_os = "android"))]
                         let secondary = mods.secondary();
-                        let clips = matches!(view.panel, Panel::Tracks | Panel::Arrangement)
-                            || (split_available
-                                && view.split_arrangement
-                                && view.split_clips_active);
+                        let Some(target) = shortcut_target(
+                            view.panel,
+                            split_available && view.split_arrangement,
+                            view.split_clips_active,
+                            view.arrangement.track_list,
+                        ) else {
+                            return;
+                        };
+                        let clips = target == ShortcutTarget::Clips;
                         let Some(action) = roll_shortcut(
                             &event.keystroke.key,
                             secondary,
@@ -1921,22 +2028,26 @@ impl Render for PianoRoll {
             let detail = if self.panel == Panel::Mixer {
                 self.controls(window, cx)
             } else {
-                self.render_grid(window.rem_size(), right, false, cx)
-                    .into_any_element()
+                self.render_grid(
+                    window.rem_size(),
+                    right,
+                    false,
+                    Some(&self.arrangement.split_roll_tools),
+                    cx,
+                )
+                .into_any_element()
             };
             let pane = |id: &'static str, width, content: crate::gpui::AnyElement, clips: bool| {
                 div()
                     .id(id)
-                    .when(self.panel == Panel::Roll, |pane| {
-                        pane.border_1()
-                            .border_color(rgb(if self.split_clips_active == clips {
-                                palette().accent
-                            } else {
-                                palette().border
-                            }))
-                            .relative()
-                            .child(split_focus_surface(clips, cx))
-                    })
+                    .border_1()
+                    .border_color(rgb(if self.split_clips_active == clips {
+                        palette().accent
+                    } else {
+                        palette().border
+                    }))
+                    .relative()
+                    .child(split_focus_surface(clips, cx))
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -1979,7 +2090,7 @@ impl Render for PianoRoll {
                 .children(self.render_parameter_choice(window, cx));
         }
         panel
-            .child(self.render_grid(window.rem_size(), width, compact, cx))
+            .child(self.render_grid(window.rem_size(), width, compact, None, cx))
             .children(self.message.clone().map(panel_message))
     }
 }

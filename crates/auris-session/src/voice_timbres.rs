@@ -1095,6 +1095,33 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_voice_picker_keeps_completed_speakers_for_the_next_session() {
+        use crate::prelude::{Session, SessionOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice_timbres.json");
+        let open = || Session::new(SessionOptions::headless().with_voice_timbres(&path)).unwrap();
+        let mut session = open();
+        let revision = session.revision();
+        let control = VoiceMapControl::default();
+        control
+            .checkpoint
+            .lock()
+            .unwrap()
+            .push(entry("Alto", 0, vec![1.0, 2.0], 0.9));
+        session.cancel_voice_map_scan(&control);
+        assert!(control.is_cancelled());
+        session.cancel_voice_map_scan(&control);
+        assert_eq!(revision, session.revision());
+        drop(session);
+        let restored = open();
+        let speakers = restored
+            .voice_timbres()
+            .for_voice(Path::new("/v/a.voicevox.json"));
+        assert_eq!(speakers.len(), 1);
+        assert_eq!(speakers[0].speaker, "Alto");
+    }
+
+    #[test]
     fn cancellation_hands_completed_measurements_back_once() {
         let control = VoiceMapControl::default();
         control

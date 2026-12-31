@@ -97,7 +97,8 @@ impl PianoRoll {
             .id("structure-lane")
             .relative()
             .flex_1()
-            .h(px(30.))
+            .min_h(px(30.))
+            .h(crate::gpui::rems(30. / 16.))
             .bg(rgb(palette().background))
             .overflow_hidden()
             .children(blocks.into_iter().map(|(span, shown)| {
@@ -126,7 +127,14 @@ impl PianoRoll {
                             palette().border
                         }))
                     }))
-                    .child(div().px(px(4.)).text_size(px(11.)).truncate().child(shown))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .px(px(4.))
+                            .text_size(crate::gpui::rems(11. / 16.))
+                            .truncate()
+                            .child(shown),
+                    )
             }));
         let lane = pointer_input(lane, cx, move |view, area, phase, point, cx| {
             view.structure_pointer(range, area, phase, point, cx);
@@ -138,9 +146,15 @@ impl PianoRoll {
                     div()
                         .w(label_width)
                         .flex_shrink_0()
-                        .pt(px(5.))
-                        .text_size(px(12.))
-                        .child(Key::CmdShowStructureLane.get(ui_language())),
+                        .flex()
+                        .items_center()
+                        .text_size(crate::gpui::rems(0.75))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(Key::CmdShowStructureLane.get(ui_language())),
+                        ),
                 )
                 .child(lane),
         )

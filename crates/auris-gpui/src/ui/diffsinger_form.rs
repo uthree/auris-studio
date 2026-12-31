@@ -2,6 +2,26 @@
 use auris_i18n::{Key, Language, messages};
 use auris_session::DiffSingerSetup;
 
+/// Keep the two setup sections in keyboard order. Android's folder row is read-only.
+pub(crate) fn setup_rows<T, E>(
+    [folder, phonemes, acoustic, vocoder, rate, hop, bins, base]: [T; 8],
+    heading: impl Fn(Key) -> E,
+    mut input: impl FnMut(T, Key) -> E,
+) -> [E; 10] {
+    [
+        heading(Key::VoiceSetupFiles),
+        input(folder, Key::VoiceSetupFolder),
+        input(phonemes, Key::VoiceSetupPhonemes),
+        input(acoustic, Key::VoiceSetupAcoustic),
+        input(vocoder, Key::VoiceSetupVocoder),
+        heading(Key::VoiceSetupModel),
+        input(rate, Key::VoiceSetupSampleRate),
+        input(hop, Key::VoiceSetupHopSize),
+        input(bins, Key::VoiceSetupMelBins),
+        input(base, Key::VoiceSetupMelBase),
+    ]
+}
+
 pub(crate) struct Fields<T> {
     pub folder: T,
     pub phonemes: T,
@@ -86,6 +106,21 @@ impl<T> Fields<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn files_and_model_sections_follow_the_focus_order() {
+        let rows = setup_rows(
+            [0, 1, 2, 3, 4, 5, 6, 7],
+            |key| (None, key),
+            |index, key| (Some(index), key),
+        );
+        assert_eq!(rows[0], (None, Key::VoiceSetupFiles));
+        assert_eq!(rows[1], (Some(0), Key::VoiceSetupFolder));
+        assert_eq!(rows[4], (Some(3), Key::VoiceSetupVocoder));
+        assert_eq!(rows[5], (None, Key::VoiceSetupModel));
+        assert_eq!(rows[6], (Some(4), Key::VoiceSetupSampleRate));
+        assert_eq!(rows[9], (Some(7), Key::VoiceSetupMelBase));
+    }
+
     #[test]
     fn diffsinger_form_round_trips_each_switch_and_reports_bad_hops() {
         let mut form = Fields::new(DiffSingerSetup::default(), std::convert::identity);

@@ -3,6 +3,8 @@ use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 #[path = "../../auris-gpui/src/ui/singer_artwork.rs"]
 mod artwork;
+#[path = "../../auris-gpui/src/settings_window/voice_banks.rs"]
+mod voice_banks;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -107,14 +109,14 @@ impl PianoRoll {
                     Surface::Core
                 }
             }
-            Menu::Diff(form) if form.track == track => {
+            Menu::Diff(form) if form.track == Some(track) => {
                 if form.saving {
                     Surface::Saving
                 } else {
                     Surface::Diff
                 }
             }
-            Menu::Leap(form) if form.track == track => {
+            Menu::Leap(form) if form.track == Some(track) => {
                 if form.pending.is_some() {
                     Surface::Saving
                 } else {
@@ -129,6 +131,9 @@ impl PianoRoll {
     }
 
     pub(super) fn dismiss_singer(&mut self, BackTarget(track, surface): BackTarget) {
+        if matches!(surface, Surface::Finder) {
+            self.close_voice_finder();
+        }
         self.singer.menu = match surface {
             Surface::Saving => return,
             Surface::DeleteCore => Menu::CoreModels(track, false),
@@ -184,13 +189,9 @@ struct Work {
 #[derive(Default)]
 pub(super) struct SingerPanel {
     dictionary_open: bool,
-    catalogs: std::collections::HashMap<
-        TrackId,
-        (
-            Arc<auris_session::VoicevoxConnection>,
-            auris_session::VoicevoxCatalog,
-        ),
-    >,
+    catalogs: crate::voice_catalog::Catalogs,
+    // Keep ownership until the worker hands back completed speakers, even after Back.
+    range_worker: crate::range_worker::RangeWorker,
     portraits: artwork::ArtworkCache<4>,
     icons: artwork::ArtworkCache<256>,
     auto: crate::auto_sing::AutoSing,
@@ -199,7 +200,9 @@ pub(super) struct SingerPanel {
     #[cfg(target_os = "android")]
     library: models::Library,
     connections: Vec<auris_session::VoicevoxSetup>,
+    banks: voice_banks::Banks,
     settings_form: Option<Box<voicevox::Setup>>,
+    settings_bank: Option<Box<Menu>>,
     menu: Menu,
     work: Option<Arc<Work>>,
     badges: std::cell::RefCell<TakeBadges>,
@@ -257,6 +260,7 @@ impl SingerPanel {
         self.icons.invalidate();
         self.auto = Default::default();
         self.catalogs.clear();
+        self.range_worker.reset();
         self.failures.clear();
         self.timer = None;
         if let Some(work) = &self.work {
@@ -444,10 +448,18 @@ impl SingerPanel {
             Menu::CoreModels(id, confirm) if *id == track => {
                 Some(core_controls(track, *confirm, cx))
             }
-            Menu::Diff(form) if form.track == track => Some(form.render(cx)),
-            Menu::Leap(form) if form.track == track => Some(form.render(cx)),
+            Menu::Diff(form) if form.track == Some(track) => Some(form.render(cx)),
+            Menu::Leap(form) if form.track == Some(track) => Some(form.render(cx)),
             Menu::Voicevox(form) if form.track == Some(track) => Some(form.render(cx)),
-            Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
+            Menu::VoicevoxStyles(styles) if styles.track == track => Some(
+                styles.render(
+                    editor
+                        .project()
+                        .track(track)
+                        .map_or("", |t| t.name.as_str()),
+                    cx,
+                ),
+            ),
             Menu::Portrait(source, connection)
                 if session
                     .singer_portrait_source(track)
@@ -556,7 +568,7 @@ impl SingerPanel {
         let badge = self.take_state(editor, track);
         let speaker = self
             .catalogs
-            .get(&track)
+            .get(&info.path)
             .and_then(|(connection, catalog)| {
                 singer_labels::live_speaker(&info, connection, catalog)
             })
@@ -596,7 +608,7 @@ impl SingerPanel {
                 .children((info.backend == BackendKind::Voicevox).then(|| {
                     button(
                         "voicevox-refresh-singers",
-                        Key::VoicevoxRefreshSingers.get(ui_language()),
+                        Key::VoiceSetupLoadSingers.get(ui_language()),
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.load_voicevox_styles(track, cx)),
@@ -681,9 +693,8 @@ impl SingerPanel {
                             &std::collections::BTreeSet::from([index]),
                             index,
                         );
-                        v.event_list.open = false;
-                        v.curve_lane.menu = false;
-                        v.curve_lane.shown = None;
+                        v.event_list.suspended = true;
+                        v.curve_lane = Default::default();
                         v.show_panel(super::Panel::Roll, cx);
                     }))
             }))
@@ -748,6 +759,7 @@ impl SingerPanel {
                     let title = voice.name.clone();
                     let speaker = voice.style.as_ref().map(|s| s.choice.name.clone());
                     let selected = singer_labels::voice_selected(voice, current);
+                    let choice = voice.clone();
                     div()
                         .flex()
                         .flex_wrap()
@@ -772,11 +784,7 @@ impl SingerPanel {
                                 .when(selected, |row| row.bg(gpui::rgb(palette().selected)))
                                 .min_h(px(44.))
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.run_singer_action(
-                                        track,
-                                        Action::Choose(path.clone(), speaker.clone()),
-                                        cx,
-                                    );
+                                    view.choose_library_voice(track, &choice, cx);
                                 })),
                         )
                         .when(
@@ -936,6 +944,36 @@ enum ImportMode {
     ReplaceCore,
     Diff,
     Leap,
+}
+
+/// Keep the current staged form until a replacement folder has loaded successfully.
+fn setup_folder_actions(track: Option<TrackId>, mode: ImportMode, cx: &Context<PianoRoll>) -> Div {
+    let lang = ui_language();
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("voice-setup-folder", Key::VoiceSetupChooseFolder.get(lang))
+                .h_auto()
+                .min_h(px(44.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Err(error) = view.pick_voice_folder(track, mode, cx) {
+                        view.report_singer_error(error, cx);
+                    }
+                })),
+        )
+        .child(
+            button("voice-setup-close", Key::Cancel.get(lang))
+                .h_auto()
+                .min_h(px(44.))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if view.document_transfer.is_none() {
+                        view.finish_bank_setup(false);
+                        cx.notify();
+                    }
+                })),
+        )
 }
 
 enum ImportedVoice {
@@ -1183,10 +1221,39 @@ impl PianoRoll {
             .collect();
         if let Ok(library) = self.project_library() {
             let installed = installed_voices_in(&[library.voices_directory()]);
-            // Only saved styles here. Live discovery stays behind the Engine action.
-            rows.extend(auris_session::library::voice_shelf(&installed, |_| None));
+            rows.extend(crate::voice_catalog::rows(
+                editor.session(),
+                &self.singer.catalogs,
+                &installed,
+            ));
         }
         rows
+    }
+
+    fn choose_library_voice(
+        &mut self,
+        track: TrackId,
+        voice: &auris_session::ShelfVoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(editor) = &mut self.editor else { return };
+        if editor.track() != track || self.singer.busy() {
+            return;
+        }
+        let speaker = match crate::voice_catalog::select(
+            editor.singer_session(),
+            &self.singer.catalogs,
+            voice,
+        ) {
+            Ok(None) if voice.style.is_some() => {
+                self.singer.menu = Menu::Voices(self.voice_choices());
+                self.report_singer_error(Key::VoicevoxConnectionChanged.get(ui_language()), cx);
+                return;
+            }
+            Ok(speaker) => speaker,
+            Err(error) => return self.report_singer_error(error, cx),
+        };
+        self.run_singer_action(track, Action::Choose(voice.path.clone(), speaker), cx);
     }
 
     fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -1671,6 +1738,7 @@ impl PianoRoll {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
+                view.singer.catalogs.clear();
                 if let Err(error) = result {
                     view.report_singer_error(error, cx);
                 }
@@ -1701,6 +1769,15 @@ impl PianoRoll {
         mode: ImportMode,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.pick_voice_folder(Some(track), mode, cx)
+    }
+
+    fn pick_voice_folder(
+        &mut self,
+        track: Option<TrackId>,
+        mode: ImportMode,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         if self.document_transfer.is_some() || self.singer.work.is_some() {
             return Err(auris_i18n::Key::MobileVoiceLibraryBusy
                 .get(crate::gpui_roll::ui_language())
@@ -1708,16 +1785,24 @@ impl PianoRoll {
         }
         let replace_core = mode == ImportMode::ReplaceCore;
         let shelf = self.project_library()?.voices_directory();
-        let editor = self
+        // Settings write only to the shared shelf, even before opening a project.
+        let document = if track.is_some() {
+            Some(
+                self.editor
+                    .as_ref()
+                    .map_err(|_| crate::gpui_roll::open_project_first())?
+                    .document()
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        let project_folder = self
             .editor
             .as_ref()
-            .map_err(|_| crate::gpui_roll::open_project_first())?;
-        let document = editor.document().to_owned();
-        let project_folder = editor
-            .session()
-            .project_folder()
-            .ok_or(auris_i18n::Key::MobileNoProjectFolder.get(crate::gpui_roll::ui_language()))?
-            .to_owned();
+            .ok()
+            .and_then(|editor| editor.session().project_folder())
+            .map(Path::to_owned);
         let staging = tempfile::tempdir()?;
         let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
         self.document_transfer = Some(Key::SingerImportingFolder);
@@ -1742,7 +1827,7 @@ impl PianoRoll {
                                     let folder = picked_voice_folder(staging.path())?;
                                     let bank = stage_project_voice_bank(
                                         &folder,
-                                        &project_folder,
+                                        project_folder.as_deref().ok_or(Key::MobileNoProjectFolder.get(ui_language()))?,
                                         &AtomicBool::new(false),
                                     )
                                     .map_err(|error| error.to_string())?;
@@ -1780,17 +1865,21 @@ impl PianoRoll {
                 match completion {
                     #[cfg(target_os="android")]
                     Ok(Some(ImportedVoice::Core)) => {
-                        if view.editor.as_ref().is_ok_and(|editor|editor.document()==document) {
+                        if let Some(track) = track && view.editor.as_ref().is_ok_and(|editor|Some(editor.document())==document.as_deref()) {
                             view.open_local_voicevox_setup(track,cx);
                         }
                     }
                     Ok(Some(ImportedVoice::Diff(form))) => {
-                        if view.editor.as_ref().is_ok_and(|editor| editor.document() == document && editor.track() == track) {
+                        if track.is_none() {
+                            view.singer.settings_bank = Some(Box::new(Menu::Diff(form)));
+                        } else if view.editor.as_ref().is_ok_and(|editor| Some(editor.document()) == document.as_deref() && Some(editor.track()) == track) {
                             view.singer.menu = Menu::Diff(form);
                         }
                     }
                     Ok(Some(ImportedVoice::Leap(form))) => {
-                        if view.editor.as_ref().is_ok_and(|editor| editor.document() == document && editor.track() == track) {
+                        if track.is_none() {
+                            view.singer.settings_bank = Some(Box::new(Menu::Leap(form)));
+                        } else if view.editor.as_ref().is_ok_and(|editor| Some(editor.document()) == document.as_deref() && Some(editor.track()) == track) {
                             view.singer.menu = Menu::Leap(form);
                         }
                     }
@@ -1798,11 +1887,7 @@ impl PianoRoll {
                         view.singer.menu = Menu::Voices(view.voice_choices())
                     }
                     Ok(Some(ImportedVoice::Project(bank))) => {
-                        if view
-                            .editor
-                            .as_ref()
-                            .is_ok_and(|editor| editor.document() == document)
-                        {
+                        if let Some(track) = track && view.editor.as_ref().is_ok_and(|editor| Some(editor.document()) == document.as_deref()) {
                             view.run_singer_action(track, Action::ChooseProject(bank), cx);
                         }
                     }
@@ -1917,7 +2002,7 @@ impl PianoRoll {
                     .next_sung_note(first.clip, first.index)
                     .is_some()
             });
-            crate::gpui_text_input::request_lyric(title, initial, has_next)
+            crate::gpui_text_input::request_advancing_field(title, initial, has_next)
         } else {
             crate::gpui_text_input::request_text(title, initial, multiline)
         };
@@ -1925,7 +2010,7 @@ impl PianoRoll {
             request,
             move |view, text, cx| {
                 let _advance = matches!(prompt.field, LyricField::Note)
-                    .then(|| crate::gpui_text_input::LyricAdvance);
+                    .then(|| crate::gpui_text_input::FieldAdvance);
                 let Ok(editor) = &mut view.editor else { return };
                 if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {
                     view.message = Some(Key::MobileLyricsChanged.get(ui_language()).into());
@@ -2114,30 +2199,40 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         self.refresh_models();
         use auris_session::library::{VoiceSourceKind, voice_source_kind};
-        self.singer.connections = self
+        let entries = self
             .project_library()
-            .map(|library| {
-                installed_voices_in(&[library.voices_directory()])
-                    .into_iter()
-                    .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
-                    .filter(|(_, path)| {
-                        #[cfg(target_os = "android")]
-                        {
-                            path.file_name()
-                                .is_none_or(|n| n != auris_session::voice_setup::CORE_CONNECTION)
-                        }
-                        #[cfg(not(target_os = "android"))]
-                        {
-                            let _ = path;
-                            true
-                        }
-                    })
-                    .filter_map(|(_, path)| {
-                        auris_session::voice_setup::read_voicevox_setup(&path).ok()
-                    })
-                    .collect()
-            })
+            .map(|library| installed_voices_in(&[library.voices_directory()]))
             .unwrap_or_default();
+        self.singer.banks = voice_banks::Banks::from_entries(&entries);
+        self.singer.connections = entries
+            .into_iter()
+            .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
+            .filter(|(_, path)| {
+                #[cfg(target_os = "android")]
+                {
+                    path.file_name()
+                        .is_none_or(|n| n != auris_session::voice_setup::CORE_CONNECTION)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = path;
+                    true
+                }
+            })
+            .filter_map(|(_, path)| auris_session::voice_setup::read_voicevox_setup(&path).ok())
+            .collect();
+    }
+
+    fn finish_bank_setup(&mut self, saved: bool) {
+        self.message = None;
+        if self.singer.settings_bank.take().is_some() {
+            if saved {
+                self.refresh_connections();
+                self.message = Some(Key::MobileBankSaved.get(ui_language()).into());
+            }
+        } else {
+            self.singer.menu = Menu::Voices(self.voice_choices());
+        }
     }
 
     pub(super) fn singing_back(&mut self) -> bool {
@@ -2149,6 +2244,9 @@ impl PianoRoll {
             return true;
         }
         self.message = None;
+        if self.singer.settings_bank.take().is_some() {
+            return true;
+        }
         if let Some(form) = self.singer.settings_form.as_mut() {
             if form.dismiss(form.surface()).is_some() {
                 self.singer.settings_form = None;
@@ -2170,6 +2268,11 @@ impl PianoRoll {
         if let Some(key) = self.document_transfer {
             return content.child(key.get(lang));
         }
+        match self.singer.settings_bank.as_deref() {
+            Some(Menu::Diff(form)) => return content.child(form.render(cx)),
+            Some(Menu::Leap(form)) => return content.child(form.render(cx)),
+            _ => {}
+        }
         if let Some(form) = &self.singer.settings_form {
             return content.child(form.render(cx));
         }
@@ -2178,7 +2281,10 @@ impl PianoRoll {
         }
         let content =
             content
-                .child(Key::VoicevoxConnectionHeading.get(lang))
+                .child(format!(
+                    "VOICEVOX · {}",
+                    Key::VoicevoxConnectionHeading.get(lang)
+                ))
                 .child(Key::VoicevoxConnectionNote.get(lang))
                 .when(self.singer.connections.is_empty(), |p| {
                     p.child(Key::VoicevoxConnectionsNone.get(lang))
@@ -2205,5 +2311,38 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let content = self.model_controls(content, cx);
         content
+            .child(Key::SingingLocalBackends.get(lang))
+            .child(Key::SingingLocalBackendsNote.get(lang))
+            .child(self.singer.banks.summary(lang))
+            .children(
+                [
+                    (
+                        "settings-diff",
+                        Key::BrowserSetupDiffSinger,
+                        ImportMode::Diff,
+                    ),
+                    (
+                        "settings-leap",
+                        Key::BrowserSetupLeapSinger,
+                        ImportMode::Leap,
+                    ),
+                ]
+                .map(|(id, key, mode)| {
+                    button(id, key.get(lang))
+                        .h_auto()
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Err(error) = view.pick_voice_folder(None, mode, cx) {
+                                view.report_singer_error(error, cx);
+                            }
+                        }))
+                }),
+            )
+    }
+}
+
+impl SingerPanel {
+    fn bank_menu_mut(&mut self) -> &mut Menu {
+        self.settings_bank.as_deref_mut().unwrap_or(&mut self.menu)
     }
 }
