@@ -844,6 +844,33 @@ fn the_bend_and_the_wheel_both_arrive_by_their_own_route() {
 }
 
 #[test]
+fn midi_only_instrument_plays_retuned_notes_without_per_note_tuning() {
+    use crate::testkit::{MIDI_TONE_ID, midi_instrument_library};
+
+    let mut plugin = midi_instrument_library().instantiate(MIDI_TONE_ID).unwrap();
+    assert!(!plugin.note_language().unwrap().retunes_notes());
+    let mut instrument = plugin.activate_instrument(&context()).unwrap();
+    let mut output = empty(16);
+    instrument.process(
+        &[
+            NoteEvent::NoteOn {
+                frame: 2,
+                key: 61,
+                pitch: 60.25,
+                velocity: 1.0,
+            },
+            NoteEvent::NoteOff { frame: 10, key: 61 },
+        ],
+        &mut output,
+        &playing(16),
+    );
+    plugin.deactivate_instrument(instrument);
+    assert_eq!(&output.channel(0)[..2], &[0.0; 2]);
+    assert_eq!(&output.channel(0)[2..10], &[1.0; 8]);
+    assert_eq!(&output.channel(0)[10..], &[0.0; 6]);
+}
+
+#[test]
 fn a_retuned_note_reaches_the_plugin_as_a_tuning_of_its_own() {
     // Key 61 asked to sound an eighth-tone above middle C: the plugin hears a note on key 60 and
     // a tuning of a quarter of a semitone for it, which the fixture records where it records the

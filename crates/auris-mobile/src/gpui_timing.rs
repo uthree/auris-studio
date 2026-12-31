@@ -21,6 +21,52 @@ enum TimingKind {
     Meter,
 }
 
+/// Edit the change already in force when the user tapped, even if playback continues.
+pub(super) fn transport_timing(editor: &Editor, at: Ticks, cx: &Context<PianoRoll>) -> Div {
+    let current = super::transport_position::playhead_context(editor.project(), at);
+    let lang = super::ui_language();
+    let tempo = button("transport-tempo", format!("{:.2} BPM", current.bpm));
+    let meter = button(
+        "transport-meter",
+        format!("{} {}", Key::Signature.get(lang), current.signature),
+    );
+    #[cfg(target_os = "android")]
+    let (tempo, meter) = {
+        let tempo_start = editor.tempo_map().change_at(at);
+        let meter_start = editor.signatures().change_at(at);
+        let bpm = format!("{:.2}", current.bpm);
+        let signature = current.signature.to_string();
+        (
+            tempo.on_click(cx.listener(move |view, _, _, cx| {
+                view.edit_timing_point(TimingKind::Tempo, tempo_start, &bpm, true, cx);
+            })),
+            meter.on_click(cx.listener(move |view, _, _, cx| {
+                view.edit_timing_point(TimingKind::Meter, meter_start, &signature, true, cx);
+            })),
+        )
+    };
+    #[cfg(not(target_os = "android"))]
+    let (tempo, meter) = (
+        tempo.on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
+        meter.on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Timing, cx))),
+    );
+    div()
+        .flex()
+        .flex_wrap()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .child(tempo)
+        .child(meter)
+        .child(
+            div()
+                .when(current.degree.is_none(), |label| {
+                    label.text_color(rgb(palette().muted))
+                })
+                .child(format!("{} {}", Key::CurrentChord.get(lang), current.chord)),
+        )
+}
+
 pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
     let lang = super::ui_language();
     let signatures = editor.signatures();
@@ -199,16 +245,29 @@ impl PianoRoll {
             TimingKind::Tempo => Key::MobileTempoBpm,
             TimingKind::Meter => Key::MobileMeterValue,
         };
-        self.request_editor_text(
-            title,
-            initial,
-            move |editor, text| match kind {
-                TimingKind::Tempo => {
-                    editor.set_tempo_point(at, text.trim().parse::<f64>()?, existing)
-                }
-                TimingKind::Meter => {
-                    editor.set_signature_point(at, text.trim().parse::<TimeSignature>()?)
-                }
+        let live = self.audio.playing
+            && self.editor.as_ref().is_ok_and(|editor| {
+                !editor.session().is_recording() && !editor.session().input_is_open()
+            });
+        let input = if live {
+            crate::gpui_text_input::request_playback_timing(title, initial)
+        } else {
+            crate::gpui_text_input::request_text(title, initial, false)
+        };
+        self.await_text(
+            input,
+            move |view, text, cx| {
+                view.edit(
+                    |editor| match kind {
+                        TimingKind::Tempo => {
+                            editor.set_tempo_point(at, text.trim().parse::<f64>()?, existing)
+                        }
+                        TimingKind::Meter => {
+                            editor.set_signature_point(at, text.trim().parse::<TimeSignature>()?)
+                        }
+                    },
+                    cx,
+                )
             },
             cx,
         );

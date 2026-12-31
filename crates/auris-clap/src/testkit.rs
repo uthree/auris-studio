@@ -569,6 +569,9 @@ pub type Entry = SinglePluginEntry<Gain>;
 /// The instrument fixture's CLAP id.
 pub const TONE_ID: &str = "studio.auris.test.tone";
 
+/// The MIDI-only variant has a distinct identity so both dialects can coexist in one project.
+pub const MIDI_TONE_ID: &str = "studio.auris.test.midi-tone";
+
 /// [`Tone`]'s level parameter id.
 pub const LEVEL_ID: u32 = 7001;
 /// The read-only parameter reporting the last bend the fixture was sent, in semitones.
@@ -606,6 +609,19 @@ pub fn instrument_library() -> ClapLibrary {
     ClapLibrary::from_entry(entry, "/auris/testkit/test-tone.clap")
 }
 
+/// An instrument whose note port cannot accept per-note CLAP tuning.
+///
+/// # Panics
+///
+/// Panics if the in-process test entry cannot be loaded.
+pub fn midi_instrument_library() -> ClapLibrary {
+    let entry = clack_host::prelude::PluginEntry::load_from_clack::<SinglePluginEntry<Tone<true>>>(
+        c"/auris/testkit/test-midi-tone.clap",
+    )
+    .expect("the MIDI instrument fixture entry must load");
+    ClapLibrary::from_entry(entry, "/auris/testkit/test-midi-tone.clap")
+}
+
 /// State shared between the instrument fixture's two threads.
 ///
 /// The last bend and wheel are here so a *host* test can prove the translation in
@@ -625,6 +641,7 @@ impl PluginShared<'_> for ToneShared {}
 
 /// The instrument fixture's main-thread half.
 pub struct ToneMainThread<'a> {
+    midi_only: bool,
     shared: &'a ToneShared,
 }
 
@@ -634,9 +651,9 @@ impl<'a> PluginMainThread<'a, ToneShared> for ToneMainThread<'a> {}
 ///
 /// Deliberately not an oscillator: a constant is something a test can assert an exact number
 /// about, and what is under test is the note plumbing rather than anybody's synthesis.
-pub struct Tone;
+pub struct Tone<const MIDI_ONLY: bool = false>;
 
-impl Plugin for Tone {
+impl<const MIDI_ONLY: bool> Plugin for Tone<MIDI_ONLY> {
     type AudioProcessor<'a> = ToneProcessor<'a>;
     type Shared<'a> = ToneShared;
     type MainThread<'a> = ToneMainThread<'a>;
@@ -741,10 +758,10 @@ impl ToneMainThread<'_> {
     }
 }
 
-impl DefaultPluginFactory for Tone {
+impl<const MIDI_ONLY: bool> DefaultPluginFactory for Tone<MIDI_ONLY> {
     fn get_descriptor() -> PluginDescriptor {
         use clack_plugin::plugin::features::*;
-        PluginDescriptor::new(TONE_ID, "Test Tone")
+        PluginDescriptor::new(if MIDI_ONLY { MIDI_TONE_ID } else { TONE_ID }, "Test Tone")
             .with_vendor("Auris Studio")
             .with_description("Holds a level while a note is held")
             .with_version("1.0.0")
@@ -761,7 +778,10 @@ impl DefaultPluginFactory for Tone {
         _host: HostMainThreadHandle<'a>,
         shared: &'a ToneShared,
     ) -> Result<ToneMainThread<'a>, PluginError> {
-        Ok(ToneMainThread { shared })
+        Ok(ToneMainThread {
+            shared,
+            midi_only: MIDI_ONLY,
+        })
     }
 }
 
@@ -818,7 +838,11 @@ impl<'a> PluginAudioProcessor<'a, ToneShared, ToneMainThread<'a>> for ToneProces
                     .store((expression.value() as f32).to_bits(), Ordering::Relaxed);
             } else if let Some(midi) = event.as_event::<MidiEvent>() {
                 let data = midi.data();
-                if data[0] == 0xB0 {
+                if data[0] == 0x90 {
+                    self.amplitude = f32::from(data[2]) / 127.0;
+                } else if data[0] == 0x80 {
+                    self.amplitude = 0.0;
+                } else if data[0] == 0xB0 {
                     match data[1] {
                         1 => {
                             let amount = data[2] as f32 / 127.0;
@@ -916,10 +940,16 @@ impl PluginNotePortsImpl for ToneMainThread<'_> {
         writer.set(&NotePortInfo {
             id: ClapId::new(0),
             name: b"Notes",
-            // Both, like most real instruments, which is what lets the host send notes as CLAP
-            // events and still have somewhere to put a modulation wheel.
-            supported_dialects: NoteDialects::CLAP | NoteDialects::MIDI,
-            preferred_dialect: Some(NoteDialect::Clap),
+            supported_dialects: if self.midi_only {
+                NoteDialects::MIDI
+            } else {
+                NoteDialects::CLAP | NoteDialects::MIDI
+            },
+            preferred_dialect: Some(if self.midi_only {
+                NoteDialect::Midi
+            } else {
+                NoteDialect::Clap
+            }),
         });
     }
 }
