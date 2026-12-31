@@ -120,7 +120,7 @@ const VOICEVOX_ADVANCED_FIELDS: &[Field] = &[
     Field::VoicevoxSampleRate,
     Field::VoicevoxFrameRate,
 ];
-const DIFFSINGER_FIELDS: &[Field] = &[
+const DIFFSINGER_FIELDS: [Field; 8] = [
     Field::DiffFolder,
     Field::DiffPhonemes,
     Field::DiffAcoustic,
@@ -288,7 +288,7 @@ impl VoiceSetupWindow {
         match (self.tab, self.advanced) {
             (VoiceSetupTab::Voicevox, false) => VOICEVOX_BASIC_FIELDS,
             (VoiceSetupTab::Voicevox, true) => VOICEVOX_ADVANCED_FIELDS,
-            (VoiceSetupTab::DiffSinger, _) => DIFFSINGER_FIELDS,
+            (VoiceSetupTab::DiffSinger, _) => &DIFFSINGER_FIELDS,
             (VoiceSetupTab::LeapSinger, _) => LEAPSINGER_FIELDS,
         }
     }
@@ -727,20 +727,11 @@ impl VoiceSetupWindow {
             .flex()
             .flex_col()
             .gap(theme.atelier.spacing.md)
-            .child(group_title(self.t(Key::VoiceSetupFiles), &theme))
-            .children([
-                self.render_field(Field::DiffFolder, Key::VoiceSetupFolder, cx),
-                self.render_field(Field::DiffPhonemes, Key::VoiceSetupPhonemes, cx),
-                self.render_field(Field::DiffAcoustic, Key::VoiceSetupAcoustic, cx),
-                self.render_field(Field::DiffVocoder, Key::VoiceSetupVocoder, cx),
-            ])
-            .child(group_title(self.t(Key::VoiceSetupModel), &theme))
-            .children([
-                self.render_field(Field::DiffSampleRate, Key::VoiceSetupSampleRate, cx),
-                self.render_field(Field::DiffHop, Key::VoiceSetupHopSize, cx),
-                self.render_field(Field::DiffMelBins, Key::VoiceSetupMelBins, cx),
-                self.render_field(Field::DiffMelBase, Key::VoiceSetupMelBase, cx),
-            ])
+            .children(crate::ui::diffsinger_form::setup_rows(
+                DIFFSINGER_FIELDS,
+                |key| group_title(self.t(key), &theme).into_any_element(),
+                |field, label| self.render_field(field, label, cx),
+            ))
             .child(div().flex().flex_wrap().gap_1().children(toggles.map(
                 |(label, active, index)| {
                     button(

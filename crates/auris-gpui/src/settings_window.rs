@@ -127,7 +127,7 @@ pub struct SettingsWindow {
     /// Last voice library revision observed from the main window.
     voice_library_revision: u64,
     /// Registered VOICEVOX connection names found across the voice folders.
-    voicevox_connections: Vec<String>,
+    registrations: singing::Registrations,
     /// How a bounce is written.
     export: ExportPreferences,
     /// What a click creates and what deletes.
@@ -248,7 +248,7 @@ impl SettingsWindow {
                 {
                     this.voice_paths = voice_paths;
                     this.voice_library_revision = voice_library_revision;
-                    this.voicevox_connections = singing::voicevox_connections(&this.voice_paths);
+                    this.registrations = singing::registrations(&this.voice_paths);
                     changed = true;
                 }
                 if this.auto_update != auto_update {
@@ -312,7 +312,7 @@ impl SettingsWindow {
             toolbar,
             japanese_dictionary,
             singer_acceleration,
-            voicevox_connections: singing::voicevox_connections(&voice_paths),
+            registrations: singing::registrations(&voice_paths),
             voice_paths,
             voice_library_revision,
             export,
