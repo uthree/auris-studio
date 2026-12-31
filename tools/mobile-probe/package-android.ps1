@@ -221,7 +221,7 @@ if ($Gpui) {
     # The desktop small icon has one translated Au glyph and no release number.
     # Let the launcher mask the background, keeping the glyph inside the safe area.
     [xml]$logo = Get-Content -Raw -LiteralPath "$root/crates/auris-gpui/assets/auris-studio-small.svg"
-    $glyph = @($logo.svg.path | Where-Object { $_.transform })
+    $glyph = @($logo.SelectNodes("//*[local-name()='path' and @transform]"))
     if ($logo.svg.viewBox -ne '0 0 1024 1024' -or $glyph.Count -ne 1 -or
         $glyph[0].transform -notmatch '^translate\(([\d.]+) ([\d.]+)\)$') {
         throw 'Unexpected desktop small icon geometry.'
