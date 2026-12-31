@@ -135,7 +135,10 @@ impl PianoRoll {
             match key {
                 "escape" if self.startup_from_editor => self.resume_editor(cx),
                 "enter" => match order[current] {
-                    Settings => self.settings_page = Some(super::settings::Page::General),
+                    Settings => {
+                        self.settings_query.clear();
+                        self.settings_page = Some(super::settings::Page::General);
+                    }
                     Empty => self.new_empty_project(cx),
                     Workshop => self.open_workshop(cx),
                     Projects => self.show_projects(cx),
