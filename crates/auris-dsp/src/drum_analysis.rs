@@ -5,10 +5,11 @@
 //! not a learned class probability. Computation allocates and must stay off the audio thread.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use auris_core::AudioBuffer;
 use auris_core::project::DrumRole;
-use rustfft::{Fft, FftPlanner, num_complex::Complex};
+use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -179,28 +180,41 @@ pub fn analyze_drum_audio(audio: &AudioBuffer) -> Result<DrumAcoustics, &'static
     Ok(result)
 }
 
+struct SharedSpectrumPlan {
+    fft: Arc<dyn RealToComplex<f64>>,
+    window: Vec<f64>,
+}
+
+fn shared_spectrum_plan() -> &'static SharedSpectrumPlan {
+    static PLAN: OnceLock<SharedSpectrumPlan> = OnceLock::new();
+    PLAN.get_or_init(|| {
+        const SIZE: usize = 2048;
+        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(SIZE);
+        let window = (0..SIZE)
+            .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SIZE as f64).cos())
+            .collect();
+        SharedSpectrumPlan { fft, window }
+    })
+}
+
 struct SpectrumWorkspace {
-    fft: std::sync::Arc<dyn Fft<f64>>,
-    data: Vec<Complex<f64>>,
+    plan: &'static SharedSpectrumPlan,
+    input: Vec<f64>,
+    spectrum: Vec<Complex<f64>>,
     scratch: Vec<Complex<f64>>,
     powers: Vec<f64>,
-    window: Vec<f64>,
 }
 
 impl SpectrumWorkspace {
     fn new() -> Self {
-        const SIZE: usize = 2048;
-        let fft = FftPlanner::new().plan_fft_forward(SIZE);
-        let window = (0..SIZE)
-            .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SIZE as f64).cos())
-            .collect();
-        let scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
+        let plan = shared_spectrum_plan();
+        let size = plan.window.len();
         Self {
-            fft,
-            data: vec![Complex::new(0.0, 0.0); SIZE],
-            scratch,
-            powers: vec![0.0; SIZE / 2 + 1],
-            window,
+            plan,
+            input: vec![0.0; size],
+            spectrum: plan.fft.make_output_vec(),
+            scratch: plan.fft.make_scratch_vec(),
+            powers: vec![0.0; size / 2 + 1],
         }
     }
 }
@@ -214,24 +228,26 @@ fn measure_spectrum(
     if end <= start {
         return DrumSpectrum::default();
     }
-    let size = workspace.data.len();
+    let size = workspace.input.len();
     let rate = audio.sample_rate();
     workspace.powers.fill(0.0);
     for channel in audio.channels() {
         for offset in (start..end).step_by(size / 2) {
-            workspace.data.fill(Complex::new(0.0, 0.0));
-            for (i, value) in workspace
-                .data
-                .iter_mut()
-                .enumerate()
-                .take((end - offset).min(size))
-            {
-                value.re = f64::from(channel[offset + i]) * workspace.window[i];
+            let len = (end - offset).min(size);
+            for i in 0..len {
+                workspace.input[i] = f64::from(channel[offset + i]) * workspace.plan.window[i];
             }
+            workspace.input[len..].fill(0.0);
             workspace
+                .plan
                 .fft
-                .process_with_scratch(&mut workspace.data, &mut workspace.scratch);
-            for (power, value) in workspace.powers.iter_mut().zip(&workspace.data) {
+                .process_with_scratch(
+                    &mut workspace.input,
+                    &mut workspace.spectrum,
+                    &mut workspace.scratch,
+                )
+                .expect("spectrum real FFT buffer sizes match");
+            for (power, value) in workspace.powers.iter_mut().zip(&workspace.spectrum) {
                 *power += value.norm_sqr();
             }
         }

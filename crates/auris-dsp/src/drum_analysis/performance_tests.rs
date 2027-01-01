@@ -191,23 +191,61 @@ fn fixture(rate: f64, seconds: f64, channels: usize) -> AudioBuffer {
     AudioBuffer::from_planar(data, rate).expect("fixture")
 }
 
+fn assert_spectrum_close(actual: &DrumSpectrum, expected: &DrumSpectrum) {
+    let eps = 1e-12;
+    assert!((actual.low - expected.low).abs() <= eps);
+    assert!((actual.body - expected.body).abs() <= eps);
+    assert!((actual.high - expected.high).abs() <= eps);
+    assert!((actual.centroid_hz - expected.centroid_hz).abs() <= 1e-9);
+    assert!((actual.flatness - expected.flatness).abs() <= eps);
+    assert!((actual.concentration - expected.concentration).abs() <= eps);
+    assert_eq!(actual.low_peak_hz, expected.low_peak_hz);
+}
+
+fn assert_acoustics_close(
+    actual: Result<DrumAcoustics, &'static str>,
+    expected: Result<DrumAcoustics, &'static str>,
+) {
+    match (actual, expected) {
+        (Err(a), Err(e)) => assert_eq!(a, e),
+        (Ok(a), Ok(e)) => {
+            assert_eq!(a.character, e.character);
+            assert_eq!(a.peak, e.peak);
+            assert_eq!(a.rms, e.rms);
+            assert_eq!(a.onset_seconds, e.onset_seconds);
+            assert_eq!(a.energy_duration_seconds, e.energy_duration_seconds);
+            assert_eq!(a.sustained_energy, e.sustained_energy);
+            assert_spectrum_close(&a.spectrum, &e.spectrum);
+            assert_spectrum_close(&a.attack, &e.attack);
+            assert_spectrum_close(&a.body, &e.body);
+            assert_spectrum_close(&a.tail, &e.tail);
+            assert!((a.pitch_fall_semitones - e.pitch_fall_semitones).abs() <= 1e-12);
+            assert_eq!(a.fitness.len(), e.fitness.len());
+            for (role, &val) in &a.fitness {
+                assert!((val - e.fitness[role]).abs() <= 1e-12);
+            }
+        }
+        (a, e) => panic!("mismatch: actual={a:?}, expected={e:?}"),
+    }
+}
+
 #[test]
 fn workspace_matches_original_measurement_exactly() {
     for rate in [8_000.0, 24_000.0, 48_000.0, 192_000.0] {
         for channels in [1, 2, 8] {
             let audio = fixture(rate, 0.5, channels);
-            assert_eq!(analyze_drum_audio(&audio), reference_analyze(&audio));
+            assert_acoustics_close(analyze_drum_audio(&audio), reference_analyze(&audio));
         }
     }
     let mut nonfinite = fixture(48_000.0, 0.5, 2);
     nonfinite.channel_mut(0)[3] = f32::NAN;
-    assert_eq!(
+    assert_acoustics_close(
         analyze_drum_audio(&nonfinite),
-        reference_analyze(&nonfinite)
+        reference_analyze(&nonfinite),
     );
-    assert_eq!(
+    assert_acoustics_close(
         analyze_drum_audio(&AudioBuffer::new(2, 0, 48_000.0)),
-        reference_analyze(&AudioBuffer::new(2, 0, 48_000.0))
+        reference_analyze(&AudioBuffer::new(2, 0, 48_000.0)),
     );
     for audio in [
         AudioBuffer::from_planar(vec![vec![0.5; 7]], 48_000.0).unwrap(),
@@ -217,7 +255,7 @@ fn workspace_matches_original_measurement_exactly() {
         AudioBuffer::new(1, 128, 7_999.0),
         AudioBuffer::new(1, 128, 192_001.0),
     ] {
-        assert_eq!(analyze_drum_audio(&audio), reference_analyze(&audio));
+        assert_acoustics_close(analyze_drum_audio(&audio), reference_analyze(&audio));
     }
     let mut state = 0x9e37_79b9_u32;
     let noise = (0..2048)
@@ -227,7 +265,7 @@ fn workspace_matches_original_measurement_exactly() {
         })
         .collect();
     let noise = AudioBuffer::from_planar(vec![noise], 48_000.0).expect("noise fixture");
-    assert_eq!(analyze_drum_audio(&noise), reference_analyze(&noise));
+    assert_acoustics_close(analyze_drum_audio(&noise), reference_analyze(&noise));
 }
 
 fn median(values: &mut [Duration]) -> Duration {

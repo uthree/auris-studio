@@ -7,11 +7,13 @@
 //! features via [`auris_dsp::drum_analysis`] and [`auris_dsp::timbre`], and places every audible
 //! kit on three fixed acoustic axes: brightness, low-end weight and decay length.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use auris_core::plugin::{Instrument, NoteEvent, PrepareContext, ProcessContext};
 use auris_core::project::DrumRole;
-use auris_core::{AudioBuffer, PluginRegistry, TrackId};
+use auris_core::{AudioBuffer, PluginRegistry, SoundFontId, TrackId};
 use auris_dsp::drum_analysis::{AcousticCharacter, DrumAcoustics, analyze_drum_audio};
 use auris_dsp::timbre::{MAX_GROUPED_TIMBRES, TimbreGroups, timbre_features};
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,34 @@ const PROBE_HOLD_SECONDS: f64 = 0.6;
 const PROBE_SECONDS: f64 = 1.0;
 const PROBE_VELOCITY: f32 = 0.85;
 const PREVIEW_BEAT_BPM: f64 = 120.0;
+const DRUM_MEASUREMENT_CACHE: &str = "drum_measurements";
+const DRUM_MEASUREMENT_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct CachedDrumKit {
+    character: DrumKitCharacter,
+    measured_roles: Vec<DrumRole>,
+    /// `None` encodes `f64::NAN` for silent roles because JSON has no NaN representation.
+    features: Vec<Option<f64>>,
+}
+
+fn drum_measurement_key(
+    source: &TimbreSource,
+    font_paths: &[(SoundFontId, PathBuf)],
+    sample_rate: f64,
+) -> Option<String> {
+    let TimbreSource::Font(preset) = source else {
+        return None;
+    };
+    let (_, path) = font_paths.iter().find(|(id, _)| *id == preset.font)?;
+    Some(format!(
+        "v{DRUM_MEASUREMENT_VERSION}|{}|font|{}|{}|{}",
+        sample_rate.to_bits(),
+        super::sound_search::stamp(path),
+        preset.bank,
+        preset.patch
+    ))
+}
 
 /// Default General MIDI percussion keys for each canonical role.
 const GM_ROLE_NOTES: [(DrumRole, u8); 6] = [
@@ -425,20 +455,66 @@ impl DrumMapJob {
 
     /// Lists and measures every drum kit, then builds standardized clusters and 3-D coordinates.
     pub fn run(self, control: &TimbreMapControl) -> Result<DrumKitMap, SessionError> {
-        let (entries, registry, sample_rate) = self
+        let catalog = self
             .library
             .drum_catalog(control, self.refresh)
             .map_err(|e| control.check().err().unwrap_or_else(|| failure(e)))?;
+        let entries = catalog.entries;
+        let registry = catalog.registry;
+        let sample_rate = catalog.sample_rate;
+        let font_paths = catalog.font_paths;
         control.check()?;
         let limited = entries.len() > MAX_GROUPED_TIMBRES;
-        let total = entries.len().min(MAX_GROUPED_TIMBRES);
+        let entries: Vec<_> = entries.into_iter().take(MAX_GROUPED_TIMBRES).collect();
+        let total = entries.len();
         control.report(0, total);
+        type DrumMeasurementOutcome = Result<Option<(DrumKitPoint, Vec<f64>)>, String>;
+        let results: Vec<Mutex<Option<DrumMeasurementOutcome>>> =
+            (0..total).map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        let workers = super::sound_search::in_process_measuring_threads()
+            .min(total)
+            .max(1);
+        let refresh = self.refresh;
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let slot = next.fetch_add(1, Ordering::Relaxed);
+                        if slot >= total || control.check().is_err() {
+                            break;
+                        }
+                        let entry = &entries[slot];
+                        let key = drum_measurement_key(&entry.source, &font_paths, sample_rate);
+                        let outcome = measure_drum_kit_cached(
+                            entry,
+                            key.as_deref(),
+                            refresh,
+                            &registry,
+                            sample_rate,
+                            control,
+                        );
+                        if let Ok(mut cell) = results[slot].lock() {
+                            *cell = Some(outcome);
+                        }
+                        let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                        control.report(done, total);
+                    }
+                });
+            }
+        });
+        control.check()?;
         let mut points = Vec::new();
         let mut rows = Vec::new();
         let mut skipped = Vec::new();
-        for (completed, entry) in entries.into_iter().take(MAX_GROUPED_TIMBRES).enumerate() {
-            control.check()?;
-            match measure_drum_kit(&entry, &registry, sample_rate, control) {
+        for (entry, cell) in entries.iter().zip(results) {
+            let outcome = cell
+                .into_inner()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err("not measured".into()));
+            match outcome {
                 Ok(Some((point, row))) => {
                     points.push(point);
                     rows.push(row);
@@ -449,7 +525,6 @@ impl DrumMapJob {
                     skipped.push(format!("{}: {error}", entry.name));
                 }
             }
-            control.report(completed + 1, total);
         }
         if points.is_empty() {
             return Err(failure("no drum kit could be measured"));
@@ -625,6 +700,59 @@ fn kit_weights() -> Vec<(f64, f64)> {
         }
     }
     weights
+}
+
+fn measure_drum_kit_cached(
+    entry: &DrumCatalogEntry,
+    key: Option<&str>,
+    refresh: bool,
+    registry: &PluginRegistry,
+    sample_rate: f64,
+    control: &TimbreMapControl,
+) -> Result<Option<(DrumKitPoint, Vec<f64>)>, String> {
+    if !refresh
+        && let Some(cached) = key.and_then(|k| {
+            super::disk_cache::read::<Option<CachedDrumKit>>(DRUM_MEASUREMENT_CACHE, k)
+        })
+    {
+        return Ok(cached.map(|kit| {
+            let role_notes = role_notes_for_source(&entry.source);
+            let axes = DrumKitAxes::from_character(kit.character);
+            let point = DrumKitPoint {
+                id: entry.id.clone(),
+                sound: TimbreSound {
+                    name: entry.name.clone(),
+                    source: entry.source.clone(),
+                },
+                library: entry.library.clone(),
+                tags: entry.tags.clone(),
+                source_kind: entry.source_kind,
+                character: kit.character,
+                axes,
+                measured_roles: kit.measured_roles,
+                role_notes,
+            };
+            let features = kit
+                .features
+                .into_iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect();
+            (point, features)
+        }));
+    }
+    let measured = measure_drum_kit(entry, registry, sample_rate, control)?;
+    if let Some(k) = key {
+        let payload = measured.as_ref().map(|(point, features)| CachedDrumKit {
+            character: point.character,
+            measured_roles: point.measured_roles.clone(),
+            features: features
+                .iter()
+                .map(|&v| v.is_finite().then_some(v))
+                .collect(),
+        });
+        super::disk_cache::write(DRUM_MEASUREMENT_CACHE, k, &payload);
+    }
+    Ok(measured)
 }
 
 fn measure_drum_kit(
@@ -915,6 +1043,39 @@ fn failure(message: impl Into<String>) -> SessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_drum_kit_preserves_nan_slots_through_json() {
+        let features = [0.25, f64::NAN, -1.5, f64::NAN, 1.0];
+        let payload = CachedDrumKit {
+            character: DrumKitCharacter {
+                brightness: 0.4,
+                weight: 0.7,
+                decay: 0.3,
+                noise: 0.2,
+            },
+            measured_roles: vec![DrumRole::Kick, DrumRole::Snare],
+            features: features
+                .iter()
+                .map(|&v| v.is_finite().then_some(v))
+                .collect(),
+        };
+        let encoded = serde_json::to_vec(&Some(payload)).unwrap();
+        let decoded: Option<CachedDrumKit> = serde_json::from_slice(&encoded).unwrap();
+        let restored: Vec<f64> = decoded
+            .unwrap()
+            .features
+            .into_iter()
+            .map(|v| v.unwrap_or(f64::NAN))
+            .collect();
+        assert_eq!(restored.len(), features.len());
+        assert_eq!(restored[0], 0.25);
+        assert!(restored[1].is_nan());
+        assert_eq!(restored[2], -1.5);
+        assert!(restored[3].is_nan());
+        assert_eq!(restored[4], 1.0);
+    }
+
     use crate::SessionOptions;
 
     #[test]

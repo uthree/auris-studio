@@ -295,6 +295,50 @@ pub(crate) fn measure_worker_sound(
     measure_worker_sound_with(sound, sample_rate, Reuse::Reactivate)
 }
 
+/// Measures a batch of sounds in one worker process, reusing the loaded plugin instance across
+/// presets of the same CLAP or VST3 instrument. Calls `on_result` as each sound finishes so the
+/// caller can persist incremental progress and survive a crash on a later preset.
+pub(crate) fn measure_worker_batch(
+    sounds: &[WorkerSound],
+    sample_rate: f64,
+    mut on_result: impl FnMut(usize, Result<Measurement, String>),
+) {
+    let control = TimbreMapControl::default();
+    let prepare = PrepareContext::new(sample_rate, BLOCK, 2);
+    let mut kept: Option<Played> = None;
+    for (index, sound) in sounds.iter().enumerate() {
+        let mut first_note = true;
+        let result = measure(sample_rate, &control, &mut |play| {
+            if first_note {
+                first_note = false;
+                let reused = match &mut kept {
+                    Some(played) => played.reuse_for_preset(sound, &prepare)?,
+                    None => false,
+                };
+                if !reused {
+                    kept = None;
+                    kept = Some(build_worker_sound(sound, &prepare)?);
+                }
+            } else {
+                let reactivated = match &mut kept {
+                    Some(played) => played.reactivate(&prepare)?,
+                    None => false,
+                };
+                if !reactivated {
+                    kept = None;
+                    kept = Some(build_worker_sound(sound, &prepare)?);
+                }
+            }
+            play(kept.as_mut().expect("built above").chain())
+        });
+        if result.is_err() {
+            // Do not carry a potentially broken instance into the next preset.
+            kept = None;
+        }
+        on_result(index, result);
+    }
+}
+
 /// [`measure_worker_sound`], with `reuse` choosing how each of the nine notes gets its
 /// instrument.
 ///
@@ -467,9 +511,16 @@ pub(crate) struct Chain {
 
 /// A chain together with the third-party objects its halves render for. Those are released
 /// after the halves, in the order their hosts require, and never leave the worker process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PluginIdentity {
+    Clap(PathBuf, String),
+    Vst3(PathBuf, String),
+}
+
 struct Played {
     chain: Option<Chain>,
     hosts: Vec<Host>,
+    identity: Option<PluginIdentity>,
 }
 
 enum Host {
@@ -489,6 +540,71 @@ impl Drop for Played {
 }
 
 impl Played {
+    /// Loads a new preset into an existing lone CLAP or VST3 plugin instance without reloading
+    /// the binary or recreating the instance. Returns `false` when `sound` is a different plugin,
+    /// a default-state measurement, or a saved patch.
+    fn reuse_for_preset(
+        &mut self,
+        sound: &WorkerSound,
+        prepare: &PrepareContext,
+    ) -> Result<bool, String> {
+        if self
+            .chain
+            .as_ref()
+            .is_none_or(|chain| !chain.effects.is_empty())
+        {
+            return Ok(false);
+        }
+        let instrument: Box<dyn Instrument> =
+            match (sound, self.identity.as_ref(), self.hosts.as_mut_slice()) {
+                (
+                    WorkerSound::Clap {
+                        file,
+                        id,
+                        preset: Some(preset),
+                    },
+                    Some(PluginIdentity::Clap(cur_file, cur_id)),
+                    [Host::Clap(plugin)],
+                ) if cur_file == file && cur_id == id => {
+                    self.chain = None;
+                    if !plugin.release() {
+                        return Err(
+                            "the plugin stayed active after its instrument was dropped".into()
+                        );
+                    }
+                    plugin.load_preset(&preset.clone().into())?;
+                    Box::new(
+                        plugin
+                            .activate_instrument(prepare)
+                            .map_err(|e| e.to_string())?,
+                    )
+                }
+                (
+                    WorkerSound::Vst3 {
+                        file,
+                        id,
+                        preset: Some(preset),
+                    },
+                    Some(PluginIdentity::Vst3(cur_file, cur_id)),
+                    [Host::Vst3(plugin)],
+                ) if cur_file == file && cur_id == id => {
+                    self.chain = None;
+                    plugin
+                        .load_preset(&preset.clone().into())
+                        .map_err(|e| e.to_string())?;
+                    Box::new(plugin.offline_instrument().map_err(|e| e.to_string())?)
+                }
+                _ => return Ok(false),
+            };
+        let mut chain = Chain {
+            instrument,
+            effects: Vec::new(),
+        };
+        chain.prepare(prepare);
+        self.chain = Some(chain);
+        Ok(true)
+    }
+
     /// Deactivates and activates a lone CLAP instrument again, which starts its processing
     /// afresh without building a new instance. `false` for anything else.
     fn reactivate(&mut self, prepare: &PrepareContext) -> Result<bool, String> {
@@ -576,6 +692,7 @@ impl Instrument for Chain {
 
 fn build_worker_sound(sound: &WorkerSound, prepare: &PrepareContext) -> Result<Played, String> {
     let mut hosts = Vec::new();
+    let mut identity = None;
     let mut chain = match sound {
         WorkerSound::Clap { file, id, preset } => {
             let preset = preset.clone().map(auris_clap::ClapPreset::from);
@@ -590,6 +707,7 @@ fn build_worker_sound(sound: &WorkerSound, prepare: &PrepareContext) -> Result<P
                 .activate_instrument(prepare)
                 .map_err(|e| e.to_string())?;
             hosts.push(Host::Clap(plugin));
+            identity = Some(PluginIdentity::Clap(file.clone(), id.clone()));
             Chain {
                 instrument: Box::new(instrument),
                 effects: Vec::new(),
@@ -605,6 +723,7 @@ fn build_worker_sound(sound: &WorkerSound, prepare: &PrepareContext) -> Result<P
             }
             let instrument = plugin.offline_instrument().map_err(|e| e.to_string())?;
             hosts.push(Host::Vst3(plugin));
+            identity = Some(PluginIdentity::Vst3(file.clone(), id.clone()));
             Chain {
                 instrument: Box::new(instrument),
                 effects: Vec::new(),
@@ -635,6 +754,7 @@ fn build_worker_sound(sound: &WorkerSound, prepare: &PrepareContext) -> Result<P
     Ok(Played {
         chain: Some(chain),
         hosts,
+        identity,
     })
 }
 
@@ -857,5 +977,30 @@ mod tests {
             times[0], times[1]
         );
         let _ = worst;
+    }
+
+    #[test]
+    fn batch_measurement_reports_each_entry_and_recovers_after_an_unreadable_plugin() {
+        let missing_a = WorkerSound::Clap {
+            file: PathBuf::from("nonexistent-a.clap"),
+            id: "example.a".into(),
+            preset: None,
+        };
+        let missing_b = WorkerSound::Clap {
+            file: PathBuf::from("nonexistent-a.clap"),
+            id: "example.a".into(),
+            preset: Some(ClapPresetWire {
+                name: "Lead".into(),
+                plugin_ids: vec!["example.a".into()],
+                location: None,
+                load_key: None,
+                features: Vec::new(),
+            }),
+        };
+        let mut seen = Vec::new();
+        measure_worker_batch(&[missing_a, missing_b], 44_100.0, |idx, res| {
+            seen.push((idx, res.is_err()));
+        });
+        assert_eq!(seen, vec![(0, true), (1, true)]);
     }
 }

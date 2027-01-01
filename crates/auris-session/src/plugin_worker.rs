@@ -272,6 +272,11 @@ enum WorkerRequest {
         sound: WorkerSound,
         sample_rate: f64,
     },
+    MeasureBatch {
+        sounds: Vec<WorkerSound>,
+        sample_rate: f64,
+        journal: PathBuf,
+    },
     Preview {
         sound: WorkerSound,
         sample_rate: f64,
@@ -286,6 +291,7 @@ enum WorkerResponse {
     Vst3(Vec<Vst3PluginInfoWire>),
     Listing(PluginListing),
     Measured(Measurement),
+    MeasuredBatch,
     Preview(Vec<Vec<f32>>),
 }
 
@@ -366,6 +372,138 @@ pub(crate) fn measure_isolated(
         WorkerResponse::Measured(measurement) => Ok(measurement),
         _ => Err(failure("plugin worker returned the wrong response kind")),
     }
+}
+
+/// Measures a batch of sounds in one worker process, reusing loaded plugin instances across
+/// presets. Each completed sound is streamed via an append-only NDJSON journal so a crash or
+/// timeout on one preset loses only that preset and continues the rest in a fresh worker.
+pub(crate) fn measure_batch_isolated(
+    sounds: &[WorkerSound],
+    sample_rate: f64,
+    cancelled: &AtomicBool,
+    mut on_result: impl FnMut(usize, Result<Measurement, String>),
+) -> Result<(), SessionError> {
+    if sounds.is_empty() {
+        return Ok(());
+    }
+    let mut offset = 0usize;
+    while offset < sounds.len() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(failure("plugin discovery cancelled"));
+        }
+        let _permit = ProbePermit::acquire(&ACTIVE_PLUGIN_PROBES, cancelled, MEASURE_DURATION)?;
+        let directory = tempfile::Builder::new()
+            .prefix("auris-plugin-batch-")
+            .tempdir()
+            .map_err(failure)?;
+        let input = directory.path().join("request.json");
+        let output = directory.path().join("response.json");
+        let journal = directory.path().join("journal.ndjson");
+        let slice = &sounds[offset..];
+        let request = WorkerRequest::MeasureBatch {
+            sounds: slice.to_vec(),
+            sample_rate,
+            journal: journal.clone(),
+        };
+        let bytes = serde_json::to_vec(&request).map_err(failure)?;
+        if bytes.len() as u64 > MAX_MESSAGE_BYTES {
+            return Err(failure("plugin worker request exceeds 32 MiB"));
+        }
+        fs::write(&input, bytes).map_err(failure)?;
+
+        let mut command = crate::worker_executable::command().map_err(failure)?;
+        command
+            .arg(WORKER_ARG)
+            .arg(&input)
+            .arg(&output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut worker = Worker(command.spawn().map_err(failure)?);
+        let mut last_progress = Instant::now();
+        let mut delivered = 0usize;
+        let mut read_offset = 0u64;
+
+        let drain_journal =
+            |delivered: &mut usize,
+             read_offset: &mut u64,
+             last_progress: &mut Instant,
+             on_result: &mut dyn FnMut(usize, Result<Measurement, String>)| {
+                let Ok(mut file) = fs::File::open(&journal) else {
+                    return;
+                };
+                use std::io::{Seek, SeekFrom};
+                if file.seek(SeekFrom::Start(*read_offset)).is_err() {
+                    return;
+                }
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
+                    return;
+                }
+                // Only consume complete newline-terminated lines so partial writes are never parsed.
+                let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+                    return;
+                };
+                *read_offset += (last_nl + 1) as u64;
+                for line in buf[..=last_nl].split(|&b| b == b'\n') {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Ok((local_index, result)) =
+                        serde_json::from_slice::<(usize, Result<Measurement, String>)>(line)
+                        && local_index == *delivered
+                        && local_index < slice.len()
+                    {
+                        on_result(offset + local_index, result);
+                        *delivered += 1;
+                        *last_progress = Instant::now();
+                    }
+                }
+            };
+
+        let mut failed_reason: Option<String> = None;
+        loop {
+            drain_journal(
+                &mut delivered,
+                &mut read_offset,
+                &mut last_progress,
+                &mut on_result,
+            );
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(failure("plugin discovery cancelled"));
+            }
+            if let Some(status) = worker.0.try_wait().map_err(failure)? {
+                drain_journal(
+                    &mut delivered,
+                    &mut read_offset,
+                    &mut last_progress,
+                    &mut on_result,
+                );
+                if delivered < slice.len() {
+                    failed_reason = Some(if status.success() {
+                        "plugin worker exited before finishing this sound".into()
+                    } else {
+                        format!("plugin discovery worker failed: {status}")
+                    });
+                }
+                break;
+            }
+            if last_progress.elapsed() >= MEASURE_DURATION {
+                failed_reason = Some("plugin discovery worker timed out".into());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(worker);
+
+        if delivered >= slice.len() {
+            break;
+        }
+        let reason = failed_reason.unwrap_or_else(|| "plugin worker failed".into());
+        on_result(offset + delivered, Err(reason));
+        offset += delivered + 1;
+    }
+    Ok(())
 }
 
 /// Renders one audition note of such a sound in a worker process.
@@ -604,6 +742,26 @@ fn execute_worker(request: WorkerRequest) -> Result<WorkerResponse, String> {
         WorkerRequest::Measure { sound, sample_rate } => {
             crate::session::sound_search::native::measure_worker_sound(&sound, sample_rate)
                 .map(WorkerResponse::Measured)
+        }
+        WorkerRequest::MeasureBatch {
+            sounds,
+            sample_rate,
+            journal,
+        } => {
+            use std::io::Write;
+            let mut file = fs::File::create(&journal).map_err(|e| e.to_string())?;
+            crate::session::sound_search::native::measure_worker_batch(
+                &sounds,
+                sample_rate,
+                |index, result| {
+                    if let Ok(mut line) = serde_json::to_vec(&(index, result)) {
+                        line.push(b'\n');
+                        let _ = file.write_all(&line);
+                        let _ = file.flush();
+                    }
+                },
+            );
+            Ok(WorkerResponse::MeasuredBatch)
         }
         WorkerRequest::Preview {
             sound,
