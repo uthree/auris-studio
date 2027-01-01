@@ -1,7 +1,10 @@
 //! Offline timbre descriptors and deterministic grouping; no trained weights or audio-thread work.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use auris_core::AudioBuffer;
-use rustfft::{FftPlanner, num_complex::Complex};
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex, num_complex::Complex};
 
 use crate::drum_analysis::{AcousticCharacter, analyze_drum_audio};
 
@@ -42,6 +45,116 @@ pub fn timbre_features(
     Ok(extract_raw_timbre(audio, release_seconds)?.map(|raw| raw.features))
 }
 
+struct TimbrePlan {
+    n: usize,
+    fft: Arc<dyn RealToComplex<f64>>,
+    window: Vec<f64>,
+    /// Each mel band stores its first non-zero bin and the non-zero weights from there.
+    filters: Vec<(usize, Vec<f64>)>,
+    dct: [[f64; 32]; 12],
+}
+
+fn timbre_plan(rate: f64) -> Arc<TimbrePlan> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<TimbrePlan>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = rate.to_bits();
+    if let Ok(guard) = cache.lock()
+        && let Some(plan) = guard.get(&key)
+    {
+        return Arc::clone(plan);
+    }
+    let n = ((rate * 0.046).round() as usize).next_power_of_two();
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    let window: Vec<_> = (0..n)
+        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos())
+        .collect();
+    let mel = |hz: f64| 2595.0 * (1.0 + hz / 700.0).log10();
+    let hz = |m: f64| 700.0 * (10.0f64.powf(m / 2595.0) - 1.0);
+    let edges: Vec<_> = (0..34)
+        .map(|i| hz(mel(40.0) + (mel((rate / 2.0).min(10_000.0)) - mel(40.0)) * i as f64 / 33.0))
+        .collect();
+    let bin_count = n / 2 + 1;
+    let filters: Vec<(usize, Vec<f64>)> = edges
+        .windows(3)
+        .map(|e| {
+            let mut start = None;
+            let mut weights = Vec::new();
+            for i in 0..bin_count {
+                let f = i as f64 * rate / n as f64;
+                let w = ((f - e[0]) / (e[1] - e[0]))
+                    .min((e[2] - f) / (e[2] - e[1]))
+                    .clamp(0.0, 1.0);
+                if w > 0.0 {
+                    if start.is_none() {
+                        start = Some(i);
+                    }
+                    weights.push(w);
+                } else if start.is_some() {
+                    break;
+                }
+            }
+            (start.unwrap_or(0), weights)
+        })
+        .collect();
+    let inv_sqrt_32 = 1.0 / 32.0f64.sqrt();
+    let dct = std::array::from_fn(|k| {
+        std::array::from_fn(|m| {
+            (std::f64::consts::PI * (k + 1) as f64 * (m as f64 + 0.5) / 32.0).cos() * inv_sqrt_32
+        })
+    });
+    let plan = Arc::new(TimbrePlan {
+        n,
+        fft,
+        window,
+        filters,
+        dct,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&plan));
+    }
+    plan
+}
+
+struct PeriodicityPlan {
+    forward: Arc<dyn RealToComplex<f64>>,
+    inverse: Arc<dyn ComplexToReal<f64>>,
+    window: Vec<f64>,
+}
+
+type PeriodicityPlanCache = Mutex<HashMap<(usize, usize), Arc<PeriodicityPlan>>>;
+
+fn periodicity_plan(n: usize, len: usize) -> Arc<PeriodicityPlan> {
+    static CACHE: OnceLock<PeriodicityPlanCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (n, len);
+    if let Ok(guard) = cache.lock()
+        && let Some(plan) = guard.get(&key)
+    {
+        return Arc::clone(plan);
+    }
+    let mut planner = RealFftPlanner::<f64>::new();
+    let forward = planner.plan_fft_forward(len);
+    let inverse = planner.plan_fft_inverse(len);
+    let window = (0..n)
+        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos())
+        .collect();
+    let plan = Arc::new(PeriodicityPlan {
+        forward,
+        inverse,
+        window,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&plan));
+    }
+    plan
+}
+
 pub(crate) fn extract_raw_timbre(
     audio: &AudioBuffer,
     release_seconds: f64,
@@ -51,73 +164,55 @@ pub(crate) fn extract_raw_timbre(
         return Ok(None);
     }
     let rate = audio.sample_rate();
-    let n = ((rate * 0.046).round() as usize).next_power_of_two();
+    let plan = timbre_plan(rate);
+    let n = plan.n;
     let hop = n / 2;
-    let fft = FftPlanner::<f64>::new().plan_fft_forward(n);
-    let mut bins = vec![Complex::default(); n];
-    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+    let mut input = vec![0.0; n];
+    let mut spectrum = plan.fft.make_output_vec();
+    let mut scratch = plan.fft.make_scratch_vec();
     let mut power = vec![0.0; n / 2 + 1];
-    let window: Vec<_> = (0..n)
-        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos())
-        .collect();
-    let mel = |hz: f64| 2595.0 * (1.0 + hz / 700.0).log10();
-    let hz = |m: f64| 700.0 * (10.0f64.powf(m / 2595.0) - 1.0);
-    let edges: Vec<_> = (0..34)
-        .map(|i| hz(mel(40.0) + (mel((rate / 2.0).min(10_000.0)) - mel(40.0)) * i as f64 / 33.0))
-        .collect();
-    let filters: Vec<Vec<_>> = edges
-        .windows(3)
-        .map(|e| {
-            (0..power.len())
-                .map(|i| {
-                    let f = i as f64 * rate / n as f64;
-                    ((f - e[0]) / (e[1] - e[0]))
-                        .min((e[2] - f) / (e[2] - e[1]))
-                        .clamp(0.0, 1.0)
-                })
-                .collect()
-        })
-        .collect();
     let mut regions: [Vec<[f64; 12]>; 3] = Default::default();
     let mut texture = Texture::default();
-    for start in (0..audio.frame_count()).step_by(hop) {
+    let scale = n as f64 * n as f64 * 3.0 / 16.0 * audio.channel_count() as f64;
+    let silence_floor = measured.peak.powi(2) * scale * 1e-6;
+    let frames = audio.frame_count();
+    for start in (0..frames).step_by(hop) {
         power.fill(0.0);
+        let avail = (frames - start).min(n);
         for channel in audio.channels() {
-            for (i, bin) in bins.iter_mut().enumerate() {
-                *bin = Complex::new(
-                    f64::from(channel.get(start + i).copied().unwrap_or(0.0)) * window[i],
-                    0.0,
-                );
+            for i in 0..avail {
+                input[i] = f64::from(channel[start + i]) * plan.window[i];
             }
-            fft.process_with_scratch(&mut bins, &mut scratch);
-            for (p, b) in power.iter_mut().zip(&bins) {
+            input[avail..].fill(0.0);
+            plan.fft
+                .process_with_scratch(&mut input, &mut spectrum, &mut scratch)
+                .expect("timbre real FFT buffer sizes match");
+            for (p, b) in power.iter_mut().zip(&spectrum) {
                 *p += b.norm_sqr();
             }
         }
         let total: f64 = power.iter().sum();
         // Parseval for a one-sided FFT and a Hann window (mean square 3/8).
         // Ignore frames below -60 dB relative to peak before normalizing the spectrum.
-        let scale = n as f64 * n as f64 * 3.0 / 16.0 * audio.channel_count() as f64;
-        if total <= measured.peak.powi(2) * scale * 1e-6 {
+        if total <= silence_floor {
             continue;
         }
-        let logs: Vec<f64> = filters
-            .iter()
-            .map(|filter| {
-                (filter.iter().zip(&power).map(|(w, p)| w * p).sum::<f64>() / total)
-                    .max(1e-10)
-                    .ln()
-            })
-            .collect();
+        let inv_total = 1.0 / total;
+        let mut logs = [0.0f64; 32];
+        for (log, (start_bin, weights)) in logs.iter_mut().zip(&plan.filters) {
+            let energy: f64 = weights
+                .iter()
+                .zip(&power[*start_bin..])
+                .map(|(w, p)| w * p)
+                .sum();
+            *log = (energy * inv_total).max(1e-10).ln();
+        }
         let coefficients = std::array::from_fn(|k| {
             // Omit coefficient zero: absolute spectral energy is not a timbre coordinate.
             logs.iter()
-                .enumerate()
-                .map(|(m, value)| {
-                    value * (std::f64::consts::PI * (k + 1) as f64 * (m as f64 + 0.5) / 32.0).cos()
-                })
+                .zip(&plan.dct[k])
+                .map(|(value, basis)| value * basis)
                 .sum::<f64>()
-                / 32.0f64.sqrt()
         });
         let time = (start + n / 2) as f64 / rate;
         let region = if time >= release_seconds {
@@ -204,29 +299,37 @@ fn periodicity(audio: &AudioBuffer, release: f64) -> [f64; 2] {
     if peak == 0. {
         return [1., 1.];
     }
-    let mut planner = FftPlanner::new();
-    let forward = planner.plan_fft_forward(len);
-    let inverse = planner.plan_fft_inverse(len);
-    let mut bins = vec![Complex::default(); len];
+    let plan = periodicity_plan(n, len);
+    let mut input = vec![0.0; len];
+    let mut spectrum = plan.forward.make_output_vec();
+    let mut fwd_scratch = plan.forward.make_scratch_vec();
+    let mut inv_scratch = plan.inverse.make_scratch_vec();
+    let mut autocorr = plan.inverse.make_output_vec();
     let mut values = Vec::new();
+    let min_lag = (rate * 0.001).round() as usize;
+    let max_lag = n / 4;
     for &(frame, mean, energy) in &frames {
         if energy <= peak * 0.01 {
             continue;
         }
-        bins.fill(Complex::default());
-        for (i, &v) in frame.iter().enumerate() {
-            bins[i].re = (v - mean)
-                * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos());
+        for i in 0..n {
+            input[i] = (frame[i] - mean) * plan.window[i];
         }
-        forward.process(&mut bins);
-        for bin in &mut bins {
+        input[n..].fill(0.0);
+        plan.forward
+            .process_with_scratch(&mut input, &mut spectrum, &mut fwd_scratch)
+            .expect("periodicity forward real FFT buffer sizes match");
+        for bin in &mut spectrum {
             *bin = Complex::new(bin.norm_sqr(), 0.);
         }
-        inverse.process(&mut bins);
+        plan.inverse
+            .process_with_scratch(&mut spectrum, &mut autocorr, &mut inv_scratch)
+            .expect("periodicity inverse real FFT buffer sizes match");
+        let denom = autocorr[0].max(1e-30);
         values.push(
-            bins[(rate * 0.001).round() as usize..n / 4]
+            autocorr[min_lag..max_lag]
                 .iter()
-                .map(|v| v.re / bins[0].re.max(1e-30))
+                .map(|&v| v / denom)
                 .fold(0., f64::max),
         );
     }

@@ -335,9 +335,18 @@ const ACOUSTIC_WORKER_LIMIT: usize = 4;
 /// once disagreed, and every map with more than 512 sounds failed to draw.
 const ACOUSTIC_SOUND_LIMIT: usize = auris_dsp::timbre::MAX_GROUPED_TIMBRES;
 const ACOUSTIC_INDEX_BYTE_LIMIT: usize = 32 * 1024 * 1024;
-/// Threads measuring one index at once. Each sound that plays in the worker process holds one
-/// of the plugin worker's four slots while it is measured.
+/// Threads measuring third-party plugin batches at once. Each batch holds one of the plugin
+/// worker's four slots while its sounds are measured.
 const MEASURING_THREADS: usize = 3;
+/// Most presets measured inside one plugin worker process before recycling it.
+const WORKER_BATCH_SIZE: usize = 32;
+
+/// Threads for CPU-bound in-process sound measurement (built-in instruments and SoundFonts).
+pub(super) fn in_process_measuring_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(2, 16))
+        .unwrap_or(4)
+}
 const DISCOVERY_FILE_LIMIT: usize = 16_384;
 const DISCOVERY_PATH_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 const DISCOVERY_ENTRY_LIMIT: usize = 65_536;
@@ -1349,6 +1358,13 @@ pub(super) struct MapIndex {
     pub(super) registry: Arc<PluginRegistry>,
 }
 
+pub(super) struct DrumCatalogSnapshot {
+    pub(super) entries: Vec<DrumCatalogEntry>,
+    pub(super) registry: Arc<PluginRegistry>,
+    pub(super) sample_rate: f64,
+    pub(super) font_paths: Vec<(SoundFontId, PathBuf)>,
+}
+
 impl SoundLibraryJob {
     /// Whether this job will list installed CLAP and VST3 plugins; tests turn it off.
     pub(super) fn without_plugins(mut self) -> Self {
@@ -1467,7 +1483,7 @@ impl SoundLibraryJob {
         self,
         control: &TimbreMapControl,
         refresh: bool,
-    ) -> Result<(Vec<DrumCatalogEntry>, Arc<PluginRegistry>, f64), String> {
+    ) -> Result<DrumCatalogSnapshot, String> {
         let sample_rate = self.sample_rate;
         let started = Instant::now();
         let catalog = loop {
@@ -1522,7 +1538,12 @@ impl SoundLibraryJob {
             Source::Font(_) => 2,
             Source::Clap { .. } | Source::Vst3 { .. } => 3,
         });
-        Ok((entries, Arc::clone(&catalog.registry), sample_rate))
+        Ok(DrumCatalogSnapshot {
+            entries,
+            registry: Arc::clone(&catalog.registry),
+            sample_rate,
+            font_paths: catalog.font_paths.clone(),
+        })
     }
 
     /// Reads bounded scan or measurement diagnostics from the existing snapshot only.
@@ -2358,7 +2379,7 @@ fn native_catalog(
     catalog
         .stamps
         .extend(vst_preset_roots().iter().map(|path| stamp(path)));
-    let files = inventory
+    let files: Vec<(PathBuf, crate::PluginFormat)> = inventory
         .clap
         .into_iter()
         .map(|path| (path, crate::PluginFormat::Clap))
@@ -2367,42 +2388,88 @@ fn native_catalog(
                 .vst3
                 .into_iter()
                 .map(|path| (path, crate::PluginFormat::Vst3)),
-        );
-    for (path, format) in files {
+        )
+        .collect();
+    let prepared: Vec<_> = files
+        .into_iter()
+        .map(|(path, format)| {
+            let format_name = match format {
+                crate::PluginFormat::Clap => "clap",
+                crate::PluginFormat::Vst3 => "vst3",
+            };
+            let file_stamp = stamp(&path);
+            let key = format!("v{LISTING_VERSION}|{format_name}|{file_stamp}");
+            let cached = if refresh {
+                None
+            } else {
+                super::disk_cache::read::<native::PluginListing>(LISTING_CACHE, &key)
+            };
+            (path, format, format_name, file_stamp, key, cached)
+        })
+        .collect();
+    let uncached_indices: Vec<usize> = prepared
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, _, _, _, _, cached))| cached.is_none().then_some(i))
+        .collect();
+    let fetched: Vec<Mutex<Option<Result<native::PluginListing, SessionError>>>> =
+        (0..prepared.len()).map(|_| Mutex::new(None)).collect();
+    if !uncached_indices.is_empty() {
+        let next_uncached = AtomicUsize::new(0);
+        let workers = MEASURING_THREADS.min(uncached_indices.len()).max(1);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        if is_cancelled() {
+                            break;
+                        }
+                        let pos = next_uncached.fetch_add(1, Ordering::Relaxed);
+                        if pos >= uncached_indices.len() {
+                            break;
+                        }
+                        let idx = uncached_indices[pos];
+                        let (ref path, format, _, _, ref key, _) = prepared[idx];
+                        let result = crate::plugin_worker::list_plugin_isolated(
+                            format,
+                            path.clone(),
+                            sample_rate,
+                            cancelled,
+                        );
+                        if let Ok(ref listing) = result {
+                            super::disk_cache::write(LISTING_CACHE, key, listing);
+                        }
+                        if let Ok(mut cell) = fetched[idx].lock() {
+                            *cell = Some(result);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    if is_cancelled() {
+        return Err("Sound search cancelled".into());
+    }
+    for ((path, _format, format_name, file_stamp, _key, cached), fetched_cell) in
+        prepared.into_iter().zip(fetched)
+    {
         if is_cancelled() {
             return Err("Sound search cancelled".into());
         }
-        let format_name = match format {
-            crate::PluginFormat::Clap => "clap",
-            crate::PluginFormat::Vst3 => "vst3",
-        };
-        let file_stamp = stamp(&path);
-        catalog.stamps.push(file_stamp.clone());
-        let key = format!("v{LISTING_VERSION}|{format_name}|{file_stamp}");
-        let cached = if refresh {
-            None
-        } else {
-            super::disk_cache::read::<native::PluginListing>(LISTING_CACHE, &key)
-        };
+        catalog.stamps.push(file_stamp);
         let from_cache = cached.is_some();
         let listing = match cached {
             Some(listing) => {
                 catalog.status.cached_files += 1;
                 listing
             }
-            None => match crate::plugin_worker::list_plugin_isolated(
-                format,
-                path.clone(),
-                sample_rate,
-                cancelled,
-            ) {
-                Ok(listing) => {
+            None => match fetched_cell.into_inner().ok().flatten() {
+                Some(Ok(listing)) => {
                     catalog.status.listed_files += 1;
-                    super::disk_cache::write(LISTING_CACHE, &key, &listing);
                     listing
                 }
-                Err(_) if is_cancelled() => return Err("Sound search cancelled".into()),
-                Err(error) => {
+                Some(Err(_)) if is_cancelled() => return Err("Sound search cancelled".into()),
+                Some(Err(error)) => {
                     catalog.status.failed_files += 1;
                     catalog
                         .diagnostics
@@ -2416,6 +2483,7 @@ fn native_catalog(
                     );
                     continue;
                 }
+                None => return Err("Sound search cancelled".into()),
             },
         };
         for error in &listing.errors {
@@ -2808,15 +2876,96 @@ fn build_index(
         .store(candidates.len(), Ordering::Relaxed);
     let results: Vec<Mutex<Option<Result<native::Measurement, String>>>> =
         candidates.iter().map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
+
+    // Separate CPU-bound in-process sounds (built-ins, SoundFonts, built-in patches) from
+    // third-party worker sounds so they do not contend for the same small thread pool, and group
+    // worker sounds by plugin binary/id so one worker process reuses its plugin instance across
+    // presets.
+    type WorkerBatchItem = (usize, native::WorkerSound, Option<String>);
+    type PluginGroupEntry = (usize, native::WorkerSound, Option<String>, bool);
+    type PluginGroups =
+        std::collections::BTreeMap<(&'static str, PathBuf, String), Vec<PluginGroupEntry>>;
+
+    let mut in_process_slots = Vec::new();
+    let mut plugin_groups: PluginGroups = std::collections::BTreeMap::new();
+    let mut patch_batches: Vec<Vec<WorkerBatchItem>> = Vec::new();
+
+    for (slot, &candidate_idx) in candidates.iter().enumerate() {
+        let sound = &catalog.sounds[candidate_idx];
+        match worker_sound(&sound.source) {
+            None => in_process_slots.push(slot),
+            Some(ws) => {
+                let key = measurement_key(&sound.source, &sound.stamp, &catalog.font_paths);
+                if let Some(measured) = key.as_deref().and_then(|k| {
+                    super::disk_cache::read::<native::Measurement>(MEASUREMENT_CACHE, k)
+                }) {
+                    if let Ok(mut cell) = results[slot].lock() {
+                        *cell = Some(Ok(measured));
+                    }
+                    catalog.completed.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                if let Some(error) = key
+                    .as_deref()
+                    .and_then(|k| super::disk_cache::read::<String>(MEASUREMENT_FAILURE_CACHE, k))
+                {
+                    if let Ok(mut cell) = results[slot].lock() {
+                        *cell = Some(Err(error));
+                    }
+                    catalog.completed.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                match &ws {
+                    native::WorkerSound::Clap { file, id, preset } => {
+                        let group_key = ("clap", file.clone(), id.clone());
+                        let is_default = preset.is_none();
+                        plugin_groups
+                            .entry(group_key)
+                            .or_default()
+                            .push((slot, ws, key, is_default));
+                    }
+                    native::WorkerSound::Vst3 { file, id, preset } => {
+                        let group_key = ("vst3", file.clone(), id.clone());
+                        let is_default = preset.is_none();
+                        plugin_groups
+                            .entry(group_key)
+                            .or_default()
+                            .push((slot, ws, key, is_default));
+                    }
+                    native::WorkerSound::Patch(_) => {
+                        patch_batches.push(vec![(slot, ws, key)]);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut worker_batches: Vec<Vec<WorkerBatchItem>> = Vec::new();
+    for (_, mut items) in plugin_groups {
+        // Measure default state (preset = None) first so subsequent presets can reuse the instance.
+        items.sort_by_key(|(_, _, _, is_default)| !*is_default);
+        let items: Vec<_> = items
+            .into_iter()
+            .map(|(slot, ws, key, _)| (slot, ws, key))
+            .collect();
+        for chunk in items.chunks(WORKER_BATCH_SIZE) {
+            worker_batches.push(chunk.to_vec());
+        }
+    }
+    worker_batches.extend(patch_batches);
+
+    let next_in_process = AtomicUsize::new(0);
+    let next_worker_batch = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..MEASURING_THREADS.min(candidates.len()).max(1) {
+        let in_process_workers = in_process_measuring_threads().min(in_process_slots.len());
+        for _ in 0..in_process_workers {
             scope.spawn(|| {
                 loop {
-                    let slot = next.fetch_add(1, Ordering::Relaxed);
-                    if slot >= candidates.len() || check().is_err() {
+                    let pos = next_in_process.fetch_add(1, Ordering::Relaxed);
+                    if pos >= in_process_slots.len() || check().is_err() {
                         break;
                     }
+                    let slot = in_process_slots[pos];
                     let sound = &catalog.sounds[candidates[slot]];
                     let key = measurement_key(&sound.source, &sound.stamp, &catalog.font_paths);
                     let result = measure_source(
@@ -2830,6 +2979,67 @@ fn build_index(
                         *cell = Some(result);
                     }
                     catalog.completed.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        let plugin_workers = MEASURING_THREADS.min(worker_batches.len());
+        for _ in 0..plugin_workers {
+            scope.spawn(|| {
+                loop {
+                    let batch_idx = next_worker_batch.fetch_add(1, Ordering::Relaxed);
+                    if batch_idx >= worker_batches.len() || check().is_err() {
+                        break;
+                    }
+                    let batch = &worker_batches[batch_idx];
+                    let batch_sounds: Vec<native::WorkerSound> =
+                        batch.iter().map(|(_, ws, _)| ws.clone()).collect();
+                    let batch_result = crate::plugin_worker::measure_batch_isolated(
+                        &batch_sounds,
+                        catalog.sample_rate,
+                        run.flag(),
+                        |local_idx, result| {
+                            let (slot, _, ref key) = batch[local_idx];
+                            match &result {
+                                Ok(measured) => {
+                                    if let Some(key) = key.as_deref() {
+                                        super::disk_cache::write(MEASUREMENT_CACHE, key, measured);
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(key) = key.as_deref()
+                                        && run.check().is_ok()
+                                        && !error.contains("timed out")
+                                        && !error.contains("cancelled")
+                                    {
+                                        super::disk_cache::write(
+                                            MEASUREMENT_FAILURE_CACHE,
+                                            key,
+                                            error,
+                                        );
+                                    }
+                                }
+                            }
+                            if let Ok(mut cell) = results[slot].lock() {
+                                *cell = Some(result);
+                            }
+                            catalog.completed.fetch_add(1, Ordering::Relaxed);
+                        },
+                    );
+                    if let Err(error) = batch_result {
+                        let msg = error.to_string();
+                        for (slot, _, _) in batch {
+                            let mut filled = false;
+                            if let Ok(mut cell) = results[*slot].lock()
+                                && cell.is_none()
+                            {
+                                *cell = Some(Err(msg.clone()));
+                                filled = true;
+                            }
+                            if filled {
+                                catalog.completed.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
                 }
             });
         }
@@ -2988,7 +3198,7 @@ fn acoustic_coordinates(
     Ok(rows)
 }
 
-fn stamp(path: &Path) -> String {
+pub(super) fn stamp(path: &Path) -> String {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let metadata = path.metadata().ok();
     format!(
