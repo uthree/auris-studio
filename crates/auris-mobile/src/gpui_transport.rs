@@ -158,7 +158,9 @@ impl PianoRoll {
         {
             let editor = self.editor.as_ref().ok()?;
             let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
-            let chord = auris_session::prelude::Chord::identify(self.midi.pitches())?;
+            let mut pitches = self.midi.pitches().to_vec();
+            pitches.extend(editor.session().typing_keyboard().sounding());
+            let chord = auris_session::prelude::Chord::identify(&pitches)?;
             Some(chord.name_in(editor.harmony().key_at(at)))
         }
         #[cfg(not(target_os = "android"))]

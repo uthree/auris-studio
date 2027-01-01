@@ -22,23 +22,19 @@ pub(super) fn playhead_context(project: &Project, at: Ticks) -> PlayheadContext 
     }
 }
 
-/// Prefer held MIDI notes only for display, leaving the stored song chord intact.
-pub(super) fn displayed_chord<T>(
-    song: (String, T),
-    live: Option<String>,
-    accent: T,
-) -> (String, T) {
-    live.map_or(song, |name| (name, accent))
+/// Prefer held keyboard notes only for display, leaving the stored song chord intact.
+pub(super) fn displayed_chord<T>(song: (String, T), live: Option<(String, T)>) -> (String, T) {
+    live.unwrap_or(song)
 }
 
 #[test]
 fn releasing_midi_notes_restores_the_song_chord_and_its_style() {
     let song = ("F".to_owned(), 4);
     assert_eq!(
-        displayed_chord(song.clone(), Some("Em".to_owned()), 9),
-        ("Em".to_owned(), 9)
+        displayed_chord(song.clone(), Some(("Em".to_owned(), 3))),
+        ("Em".to_owned(), 3)
     );
-    assert_eq!(displayed_chord(song.clone(), None, 9), song);
+    assert_eq!(displayed_chord(song.clone(), None), song);
 }
 
 pub(super) const POSITION_UNIT: i64 = TICKS_PER_QUARTER / 96;

@@ -3023,11 +3023,21 @@ impl AurisApp {
         self.feed_chord_prompt_from_midi();
     }
 
-    /// The chord currently held on a MIDI keyboard, spelled in the key at the playhead.
-    pub(crate) fn live_midi_chord(&self) -> Option<(Chord, String)> {
-        let chord = Chord::identify(&self.midi_live_notes)?;
+    /// Pitches currently held on a hardware MIDI keyboard or Musical Typing.
+    fn live_keyboard_pitches(&self) -> Vec<u8> {
+        let mut pitches = self.midi_live_notes.clone();
+        pitches.extend(self.session.typing_keyboard().sounding());
+        pitches
+    }
+
+    /// The chord currently held on a MIDI keyboard or Musical Typing, spelled in the key at the
+    /// playhead together with its scale degree for chord highlighting.
+    pub(crate) fn live_chord(&self) -> Option<(Chord, String, u8)> {
+        let pitches = self.live_keyboard_pitches();
+        let chord = Chord::identify(&pitches)?;
         let key = self.project().harmony.keys.key_at(self.playhead_ticks());
-        Some((chord, chord.name_in(key)))
+        let degree = Numeral::from_chord_in(chord, key).degree;
+        Some((chord, chord.name_in(key), degree))
     }
 
     /// Feeds an open chord prompt from simultaneously held MIDI keyboard notes.

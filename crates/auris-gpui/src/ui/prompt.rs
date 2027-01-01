@@ -3646,7 +3646,7 @@ mod window_tests {
             .expect("transport LCD chord field is rendered");
         assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
         app.read_with(cx, |this, _| {
-            assert!(this.live_midi_chord().is_none());
+            assert!(this.live_chord().is_none());
         });
 
         app.update(cx, |this, cx| {
@@ -3660,8 +3660,8 @@ mod window_tests {
         assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
         app.read_with(cx, |this, _| {
             assert_eq!(
-                this.live_midi_chord().map(|(_, name)| name).as_deref(),
-                Some("Cmaj7")
+                this.live_chord().map(|(_, name, degree)| (name, degree)),
+                Some(("Cmaj7".to_owned(), 1))
             );
         });
 
@@ -3671,7 +3671,60 @@ mod window_tests {
         });
         paint(&app, cx);
         app.read_with(cx, |this, _| {
-            assert!(this.live_midi_chord().is_none());
+            assert!(this.live_chord().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn musical_typing_live_chord_readout_appears_while_holding_a_chord(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let track = app.read_with(cx, |this, _| {
+            this.session
+                .audition_track(this.selected_track)
+                .expect("default project has an instrument track")
+        });
+
+        app.update(cx, |this, cx| {
+            this.session.set_musical_typing(true);
+            assert!(this.session.typing_press(track, "a")); // C
+            assert!(this.session.typing_press(track, "d")); // E
+            assert!(this.session.typing_press(track, "g")); // G
+            assert!(this.session.typing_press(track, "j")); // B
+            cx.notify();
+        });
+        paint(&app, cx);
+        let bounds = cx
+            .debug_bounds("current-chord")
+            .expect("transport LCD chord field stays rendered with Musical Typing chord");
+        assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.live_chord().map(|(_, name, degree)| (name, degree)),
+                Some(("Cmaj7".to_owned(), 1))
+            );
+        });
+
+        // Releasing the root leaves E-G-B -> Em (degree III in C major).
+        app.update(cx, |this, cx| {
+            assert!(this.session.typing_release("a"));
+            cx.notify();
+        });
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.live_chord().map(|(_, name, degree)| (name, degree)),
+                Some(("Em".to_owned(), 3))
+            );
+        });
+
+        // Switching Musical Typing off releases all held notes and clears the readout.
+        app.update(cx, |this, cx| {
+            this.stop_musical_typing();
+            cx.notify();
+        });
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.live_chord().is_none());
         });
     }
 
