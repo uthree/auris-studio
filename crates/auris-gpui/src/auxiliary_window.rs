@@ -558,6 +558,28 @@ mod tests {
         app.read_with(&utility, |app, _| {
             assert_eq!(app.session.typing_keyboard().sounding().count(), 1)
         });
+        harness::paint(&app, &mut utility);
+        assert!(
+            utility.debug_bounds("typing-live-chord").is_none(),
+            "single note does not show a chord badge"
+        );
+        for key in ["d", "g", "j"] {
+            utility.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+            });
+        }
+        harness::paint(&app, &mut utility);
+        let badge = utility
+            .debug_bounds("typing-live-chord")
+            .expect("held chord shows a badge in the typing header");
+        assert!(badge.size.width > px(0.0) && badge.size.height > px(0.0));
+        app.read_with(&utility, |app, _| {
+            assert_eq!(
+                app.live_chord().map(|(_, name, degree)| (name, degree)),
+                Some(("Cmaj7".to_owned(), 1))
+            );
+        });
         harness::click("tk-close", &mut utility);
         harness::paint(&app, cx);
         app.read_with(cx, |app, _| {

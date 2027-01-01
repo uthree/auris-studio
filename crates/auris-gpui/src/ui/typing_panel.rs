@@ -195,7 +195,11 @@ impl AurisApp {
             .map(|track| track.name.clone())
             .unwrap_or_else(|| self.t(Key::TypingNoTrack).to_string());
 
-        let header = self.typing_header(&track, &theme, cx);
+        let chord = self
+            .live_chord()
+            .map(|(_, name, degree)| (name, theme.chord_color(degree)));
+
+        let header = self.typing_header(&track, chord, &theme, cx);
         let wheels = self.typing_wheels(bend, wheel_step, language, &theme, cx);
         let board = self.typing_board(root, &sounding, sustain, language, &theme, cx);
         let steppers = self.typing_steppers(&octave_name, velocity, language, &theme, cx);
@@ -231,8 +235,14 @@ impl AurisApp {
         )
     }
 
-    /// The selected instrument and musical-typing toggle.
-    fn typing_header(&self, track: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The selected instrument, live chord readout, and musical-typing toggle.
+    fn typing_header(
+        &self,
+        track: &str,
+        chord: Option<(String, Hsla)>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .flex()
             .items_center()
@@ -251,6 +261,20 @@ impl AurisApp {
                     .text_color(theme.text_muted)
                     .child(format!("{} — {track}", self.t(Key::CmdMusicalTyping))),
             )
+            .children(chord.map(|(name, color)| {
+                div()
+                    .id("typing-live-chord")
+                    .debug_selector(|| "typing-live-chord".into())
+                    .px_1p5()
+                    .py(px(1.0))
+                    .rounded(Metrics::RADIUS_SM)
+                    .bg(theme.surface_sunken)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .flex_shrink_0()
+                    .child(name)
+            }))
             // Shutting the keyboard is how the mode is switched off, the way it is in the keyboard
             // this one is modelled on. A panel that could be closed while the alphabet went on
             // playing notes would be the worst of the arrangements available.

@@ -515,8 +515,8 @@ impl AurisApp {
         let chord_color = degree.map_or(theme.text_faint, |degree| theme.chord_color(degree));
         let (chord, chord_color) = super::transport_position::displayed_chord(
             (chord, chord_color),
-            self.live_midi_chord().map(|(_, name)| name),
-            theme.accent_text,
+            self.live_chord()
+                .map(|(_, name, degree)| (name, theme.chord_color(degree))),
         );
         let grid_label = self.grid_label();
         let master = self.master_meter();
