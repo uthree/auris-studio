@@ -7,6 +7,67 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.33.0 — 2027-01-01
+
+**Atelier Glass card UI alignment and refreshed Crystal Halo Orbit app icons, hosted VST3
+instrument parameter editing in `plugin_state`, shared desktop/Android MIDI chord entry and
+live session telemetry, and major Android accessibility, settings, and singing workflow
+improvements.** Auris Studio refreshes its app iconography and aligns the desktop workspace,
+editors, plugin windows, and auxiliary windows with Atelier's Glass card design; extends the
+agent/MCP `plugin_state` tool to inspect and edit hosted VST3 instruments alongside CLAP
+plugins; extracts shared session helpers for live MIDI chord entry, input peak metering,
+playhead timing readouts, tuning warnings, voice scan progress, bilingual settings search, and
+DiffSinger setup; and brings 48 dp touch targets, drag-to-reorder tracks, stacked MIDI
+controller lanes, AI Workshop personalization editing, and refined native dialog/shortcut
+handling to Android.
+
+### Desktop UI and branding
+
+* **Atelier Glass card alignment and Crystal Halo Orbit icons**: updates Atelier assets,
+  refreshes the Crystal Halo Orbit app icons (`.svg`, `.icns`, `.ico`, `.png`, and title-bar
+  icon) and aligns workspace chrome, arrangement, mixer, editors, plugin windows, and auxiliary,
+  workshop, rhythm, and issue report windows with Atelier's Glass card design while removing
+  square background bleed at rounded card corners (`#532`).
+
+### Agent and hosted plugins
+
+* **Hosted VST3 instrument support in `plugin_state`**: extends `plugin_state` in `auris-session`
+  and `auris-toolbox` to inspect and edit parameters of hosted VST3 instruments in addition to
+  CLAP plugins, backed by external VST3/CLAP round-trip smoke test coverage (`#533`).
+
+### Shared desktop and Android workflows
+
+* **Live MIDI chord display and keyboard chord entry**: shares live MIDI chord recognition and
+  entry helpers across desktop and Android (`auris_session::midi_chord`), displaying held MIDI
+  chords in the Android transport without interfering with editable position text and filling
+  the chord editor directly from a MIDI keyboard (`#528`).
+* **Shared metering, playhead timing, tuning warnings, and voice scan status**: shares input peak
+  metering with armed channel levels and latched clipping indicators/reset, live playhead tempo,
+  meter, and chord readouts with active timing edits during playback, tuning warnings and
+  semitone-only instrument badges, compact track status and solo dimming, piano roll curve
+  visibility and data markers, and voice range scan progress and skipped-speaker reporting
+  (`#457`, `#458`).
+* **Shared settings search, singing setup, and performance help**: shares bilingual settings
+  search matching with live Android IME filtering (`#525`), unifies DiffSinger setup sections
+  and field labels while allowing bank registration and folder reselection from Android settings
+  (`#508`), shares performance help while collapsing Android processor choices around their
+  current value (`#514`), and adds local AI Workshop personalization editing to Android settings
+  and Agent preferences (`#522`).
+
+### Android editor parity, accessibility, and fixes
+
+* **Accessibility and adaptive layouts**: enlarges standard Android touch targets to 48 dp,
+  adapts editor navigation and short track headers to large system text scales (`#529`), scales
+  signal-flow mixer controls, song lane labels, and MIDI event rows, and improves TalkBack
+  descriptions (`#457`, `#458`).
+* **Arrangement, piano roll, singing, and windowing fixes**: adds drag-to-reorder track headers
+  with edge scrolling, stacked bend/MIDI controller lanes, and preserved split-pane scroll
+  positions (`#457`, `#458`), preserves completed voice range measurements when cancelling or
+  leaving the voice finder (`#457`, `#458`), allows single VVM removal from an inactive Android
+  VOICEVOX CORE library missing its dictionary (`#531`), routes split mixer shortcuts to the
+  visible focused arrangement pane (`#515`), and redraws resized Android surfaces behind native
+  dialogs without restoring focus (`#516`).
+
 ## 0.32.0 — 2026-12-30
 
 **Prism wavetable/spectral synthesizer with a dedicated GPUI editor, five new studio DSP effects
