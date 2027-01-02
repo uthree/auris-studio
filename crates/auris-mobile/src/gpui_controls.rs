@@ -343,8 +343,9 @@ impl PianoRoll {
             self.soundfonts.removing = None;
             if matches!(
                 self.panel,
-                Panel::Roll | Panel::Arrangement | Panel::Harmony
+                Panel::Roll | Panel::Arrangement | Panel::Harmony | Panel::Tracks
             ) {
+                self.arrangement.chord_press = None;
                 self.arrangement.chord_sweep = false;
                 self.release_audition();
             }

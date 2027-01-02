@@ -1241,7 +1241,34 @@ public final class SketchActivity extends NativeActivity {
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad, pad, pad, pad);
 
-            EditText input = new EditText(this);
+            java.util.List<String[]> entries = new java.util.ArrayList<>();
+            CommandSuggestions matches = new CommandSuggestions(entries);
+            EditText input = new EditText(this) {
+                private boolean completing;
+
+                @Override public boolean onKeyPreIme(int key, KeyEvent event) {
+                    if (!search && key == KeyEvent.KEYCODE_TAB) {
+                        if (event.getAction() == KeyEvent.ACTION_UP && completing) {
+                            completing = false;
+                            return true;
+                        }
+                        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                            if (event.getRepeatCount() == 0) {
+                                completing = false;
+                                String fill = matches.completion(getSelectionStart(), getSelectionEnd(),
+                                    android.view.inputmethod.BaseInputConnection.getComposingSpanStart(getText()) >= 0);
+                                if (event.hasNoModifiers() && fill != null) {
+                                    completing = true;
+                                    setText(fill);
+                                    setSelection(length());
+                                }
+                            }
+                            if (completing) return true;
+                        }
+                    }
+                    return super.onKeyPreIme(key, event);
+                }
+            };
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
             if (search) {
                 input.setSingleLine(true);
@@ -1321,7 +1348,6 @@ public final class SketchActivity extends NativeActivity {
             panel.addView(row, -1, -2);
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
             final int[] colors = new int[6];
-            java.util.List<String[]> entries = new java.util.ArrayList<>();
             final org.json.JSONObject translations;
             final String fallback;
             try {
@@ -1360,15 +1386,15 @@ public final class SketchActivity extends NativeActivity {
                 }
 
                 void label(TextView option, String[] entry) {
-                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                    String label = CommandSuggestions.label(entry);
+                    option.setText(label);
+                    option.setContentDescription(label);
                 }
             }
             Labels labels = new Labels();
             labels.refresh();
             refreshComposerLanguage = labels::refresh;
             class CommandFilter implements android.text.TextWatcher {
-                final CommandSuggestions matches = new CommandSuggestions(entries);
-
                 void append() {
                     int before = options.getChildCount();
                     int count = matches.append(this::bind);
@@ -1389,7 +1415,19 @@ public final class SketchActivity extends NativeActivity {
                     if (index < options.getChildCount()) {
                         return (android.widget.TextView)options.getChildAt(index);
                     }
-                    Button option = new Button(input.getContext(), null, android.R.attr.borderlessButtonStyle);
+                    Button option = new Button(input.getContext(), null, android.R.attr.borderlessButtonStyle) {
+                        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                            // The keyboard may leave room for just the command. Restore the
+                            // description when the viewport grows, including after rotation.
+                            int lines = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                                ? Integer.MAX_VALUE
+                                : CommandSuggestions.lines(MeasureSpec.getSize(heightSpec),
+                                    getCompoundPaddingTop() + getCompoundPaddingBottom(), getLineHeight());
+                            if (getMaxLines() != lines) setMaxLines(lines);
+                            super.onMeasure(widthSpec, heightSpec);
+                        }
+                    };
+                    option.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     option.setAllCaps(false);
                     option.setSingleLine(false);
                     option.setFocusable(true);
@@ -1404,6 +1442,17 @@ public final class SketchActivity extends NativeActivity {
                     option.setBackground(pill);
                     tintComposerButton(option, colors[1], colors[3]);
                     minimumTouchTarget(option);
+                    // Android tooltips truncate long translations at large font scales.
+                    option.setOnLongClickListener(v -> {
+                        AlertDialog help = systemDialog(SketchActivity.this)
+                            .setMessage(v.getContentDescription())
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create();
+                        // Keep the composer connected to its keyboard behind the help.
+                        help.getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                        help.show();
+                        return true;
+                    });
                     option.setOnClickListener(v -> {
                         input.setText(((String[])v.getTag())[0]);
                         input.setSelection(input.length());

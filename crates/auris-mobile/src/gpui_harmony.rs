@@ -263,9 +263,23 @@ fn add_button(
     button(id, label).on_click(cx.listener(move |view, _, _, cx| view.add_harmony(kind, cx)))
 }
 
+/// Visible time span and transient chord markers shared by both lane layouts.
+#[derive(Clone, Copy)]
+pub(super) struct HarmonyWindow {
+    pub(super) from: Ticks,
+    pub(super) to: Ticks,
+    pub(super) sounding: Option<Ticks>,
+    pub(super) preview: Option<Ticks>,
+}
+
 pub(super) fn harmony_lanes(
     editor: &Editor,
-    (from, to): (Ticks, Ticks),
+    HarmonyWindow {
+        from,
+        to,
+        sounding,
+        preview,
+    }: HarmonyWindow,
     key_width: Pixels,
     listen: bool,
     show_keys: bool,
@@ -281,7 +295,7 @@ pub(super) fn harmony_lanes(
             .filter(|point| point.tick > from)
             .map(|point| (point.tick, point.tick, point.key)),
     );
-    let fraction = |at: Ticks| (at - from).raw() as f32 / (to - from).raw() as f32;
+    let fraction = move |at: Ticks| (at - from).raw() as f32 / (to - from).raw() as f32;
     let key_lane = div()
         .relative()
         .flex_1()
@@ -314,19 +328,46 @@ pub(super) fn harmony_lanes(
                 .into_iter()
                 .enumerate()
                 .map(|(index, event)| {
-                    let at = harmony.chords.change_at(event.start).unwrap_or(event.start);
+                    let fill = palette().chord_fill(
+                        event.numeral.degree,
+                        sounding.is_some_and(|tick| tick >= event.start && tick < event.end()),
+                    );
+                    let handle =
+                        !listen && harmony.chords.change_at(event.start) == Some(event.start);
                     lane_block(
                         fraction(event.start),
                         fraction(event.end()),
                         event.name(),
-                        palette().selected,
+                        fill,
                     )
+                    .rounded(px(3.))
+                    .text_color(rgb(super::canvas_ink(rgb(fill).into())))
                     .id(("harmony-chord-block", index))
-                    .when(!listen, |block| {
-                        block.on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_harmony_value(HarmonyKind::Chord, at, cx);
-                        }))
+                    .when(handle, |block| {
+                        block.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(px(5.))
+                                .rounded(px(3.))
+                                .bg(rgb(palette().chord_color(event.numeral.degree))),
+                        )
                     })
+                }),
+        )
+        .children(
+            preview
+                .filter(|tick| *tick >= from && *tick < to)
+                .map(|tick| {
+                    div()
+                        .absolute()
+                        .left(relative(fraction(tick)))
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(rgb(palette().accent_text))
                 }),
         );
     let chord_lane = if listen {
@@ -334,7 +375,9 @@ pub(super) fn harmony_lanes(
         pointer_input(chord_lane, cx, move |view, area, phase, pos, cx| {
             match phase {
                 Pointer::Start => {
-                    view.release_audition();
+                    if view.release_audition() {
+                        cx.notify();
+                    }
                     view.arrangement.chord_sweep = true;
                 }
                 Pointer::Move if view.arrangement.chord_sweep => {}
@@ -345,13 +388,17 @@ pub(super) fn harmony_lanes(
                 }
                 Pointer::Cancel if view.arrangement.chord_sweep => {
                     view.arrangement.chord_sweep = false;
-                    view.release_audition();
+                    if view.release_audition() {
+                        cx.notify();
+                    }
                     return;
                 }
                 _ => return,
             }
             if !area.contains(&pos) {
-                view.release_audition();
+                if view.release_audition() {
+                    cx.notify();
+                }
                 return;
             }
             let fraction = (pos.x - area.origin.x) / area.size.width.max(px(1.));
@@ -359,7 +406,50 @@ pub(super) fn harmony_lanes(
             view.audition_chord(tick.min(to - Ticks(1)), true, cx);
         })
     } else {
-        chord_lane
+        use super::pointer_input::{Pointer, scrolling_input};
+        use super::ruler_labels::ChordPress;
+        scrolling_input(chord_lane, cx, None, move |view, area, phase, pos, cx| {
+            let last = view.arrangement.chord_press.take();
+            let Ok(editor) = &view.editor else { return };
+            let revision = editor.session().revision();
+            let x = f32::from(pos.x - area.origin.x);
+            let width = f32::from(area.size.width).max(1.);
+            let scale = (to - from).raw() as f32 / width;
+            #[cfg(target_os = "android")]
+            if view.is_recording() {
+                return;
+            }
+            match phase {
+                Pointer::Start => {
+                    let tick = from + Ticks((x * scale).floor() as i64);
+                    let harmony = editor.harmony();
+                    if harmony.chord_at(tick).is_some()
+                        && let Some(at) = harmony.chords.change_at(tick)
+                    {
+                        let edge =
+                            (harmony.keys.change_at(tick) <= at).then(|| fraction(at) * width);
+                        view.arrangement.chord_press = Some(ChordPress::new(at, revision, x, edge));
+                    }
+                }
+                Pointer::Move | Pointer::End => {
+                    let Some(mut press) = last else { return };
+                    if revision != press.revision || !area.contains(&pos) {
+                        cx.notify();
+                        return;
+                    }
+                    press.update(x, scale, |tick| editor.session().snap_harmony(tick));
+                    if matches!(phase, Pointer::Move) {
+                        view.arrangement.chord_press = Some(press);
+                    } else if press.tap() {
+                        view.edit_harmony_value(HarmonyKind::Chord, press.at, cx);
+                    } else if let Some(target) = press.preview.filter(|t| *t != press.at) {
+                        view.edit(|editor| editor.move_harmony_chord(press.at, target), cx);
+                    }
+                    cx.notify();
+                }
+                Pointer::Cancel => cx.notify(),
+            }
+        })
     };
     let label = |text| {
         div()

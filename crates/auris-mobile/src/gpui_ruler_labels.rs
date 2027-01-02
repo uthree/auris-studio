@@ -619,6 +619,79 @@ pub(super) fn tap_tick(
     }
 }
 
+/// Only the written start has a handle, even if the viewport or a key change
+/// splits a chord into several visible blocks.
+#[derive(Clone, Copy)]
+pub(super) struct ChordPress {
+    pub(super) at: Ticks,
+    pub(super) revision: u64,
+    pub(super) preview: Option<Ticks>,
+    x: f32,
+    handle: bool,
+    moved: bool,
+}
+
+impl ChordPress {
+    pub(super) fn new(at: Ticks, revision: u64, x: f32, edge: Option<f32>) -> Self {
+        Self {
+            at,
+            revision,
+            x,
+            handle: edge.is_some_and(|edge| edge >= 0. && (0.0..16.).contains(&(x - edge))),
+            moved: false,
+            preview: None,
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        x: f32,
+        ticks_per_pixel: f32,
+        snap: impl FnOnce(Ticks) -> Ticks,
+    ) {
+        let dx = x - self.x;
+        self.moved |= dx.abs() >= 4.;
+        self.preview = (self.handle && self.moved).then(|| {
+            let delta = Ticks((dx * ticks_per_pixel).round() as i64);
+            if delta == Ticks::ZERO {
+                self.at
+            } else {
+                snap((self.at + delta).max_zero())
+            }
+        });
+    }
+
+    pub(super) fn tap(self) -> bool {
+        !self.moved
+    }
+}
+
+#[test]
+fn chord_drags_preserve_the_grab_offset_and_never_move_a_clipped_start() {
+    let mut press = ChordPress::new(Ticks(480), 8, 54., Some(48.));
+    let snap = |t: Ticks| t.snap_nearest(Ticks(120));
+    press.update(57., 10., snap);
+    assert!(press.tap() && press.preview.is_none());
+    press.update(102., 10., snap);
+    assert_eq!(press.preview, Some(Ticks(960)));
+    press.update(4., 10., snap);
+    assert_eq!(press.preview, Some(Ticks::ZERO));
+    press.update(54., 10., snap);
+    assert_eq!(press.preview, Some(press.at));
+    assert!(!press.tap());
+    for (x, edge) in [
+        (2., Some(-1.)),
+        (64., Some(48.)),
+        (120., Some(48.)),
+        (50., None),
+    ] {
+        let mut body = ChordPress::new(Ticks(480), 8, x, edge);
+        assert_eq!(body.revision, 8);
+        body.update(180., 10., snap);
+        assert!(!body.tap() && body.preview.is_none());
+    }
+}
+
 #[test]
 fn roll_pan_and_zoom_preserve_anchor_and_clamp_both_edges() {
     let rows = RowWindow {

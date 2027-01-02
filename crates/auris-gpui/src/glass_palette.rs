@@ -1,6 +1,8 @@
 //! Opaque Glass colours for frontends using a different GPUI ABI.
 //! The desktop theme test checks these packed RGB values against Atelier.
 
+use super::chord_style;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GlassPalette {
     pub(crate) background: u32,
@@ -23,6 +25,7 @@ pub(crate) struct GlassPalette {
     pub(crate) success: u32,
     pub(crate) selected: u32,
     pub(crate) playhead: u32,
+    pub(crate) chords: [u32; 7],
 }
 
 impl GlassPalette {
@@ -49,6 +52,9 @@ impl GlassPalette {
                 success: 0x30d158,
                 selected: 0x183d65,
                 playhead: 0xff7f77,
+                chords: [
+                    0x64b5ff, 0x5fd5b0, 0xff8b82, 0xe8c66c, 0xc6a1ef, 0x95c977, 0xeab17d,
+                ],
             }
         } else {
             Self {
@@ -72,8 +78,24 @@ impl GlassPalette {
                 success: 0x217e38,
                 selected: 0xb3d4f7,
                 playhead: 0xd70015,
+                chords: [
+                    0x1a64ad, 0x1b7664, 0xb34343, 0x89671e, 0x7752a6, 0x49722b, 0x9a572d,
+                ],
             }
         }
+    }
+
+    pub(crate) fn chord_color(self, degree: u8) -> u32 {
+        self.chords[chord_style::index(degree)]
+    }
+
+    pub(crate) fn chord_fill(self, degree: u8, held: bool) -> u32 {
+        let color = self.chord_color(degree);
+        let channel = |shift: u32| {
+            let byte = |rgb: u32| ((rgb >> shift) & 255) as f32;
+            (chord_style::tint(byte(self.surface), byte(color), held).round() as u32) << shift
+        };
+        channel(16) | channel(8) | channel(0)
     }
 
     // Destructive and solo controls need distinct fills beneath the normal label ink.

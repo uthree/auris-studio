@@ -1431,7 +1431,7 @@ impl Editor {
         }
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn move_harmony_chord(&mut self, from: Ticks, to: Ticks) -> Result<()> {
         if from != to {
             self.session.move_chord(from, to);

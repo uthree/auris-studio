@@ -1274,18 +1274,17 @@ impl Theme {
 
     /// Colour of the primary written degree (one-based), independent of key and chord quality.
     pub fn chord_color(&self, degree: u8) -> Hsla {
-        self.chord_palette[(degree.clamp(1, 7) - 1) as usize]
+        self.chord_palette[chord_style::index(degree)]
     }
 
     /// Opaque chord-block tint, composited on the harmony lane for readable label selection.
     pub fn chord_fill(&self, degree: u8, held: bool) -> Hsla {
         let color: gpui::Rgba = self.chord_color(degree).into();
         let background: gpui::Rgba = self.surface.into();
-        let amount = if held { 0.42 } else { 0.22 };
         gpui::Rgba {
-            r: background.r + (color.r - background.r) * amount,
-            g: background.g + (color.g - background.g) * amount,
-            b: background.b + (color.b - background.b) * amount,
+            r: chord_style::tint(background.r, color.r, held),
+            g: chord_style::tint(background.g, color.g, held),
+            b: chord_style::tint(background.b, color.b, held),
             a: 1.0,
         }
         .into()
@@ -1529,6 +1528,9 @@ impl Metrics {
 #[path = "glass_palette.rs"]
 mod glass_palette;
 
+#[path = "chord_style.rs"]
+mod chord_style;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1563,9 +1565,23 @@ mod tests {
                 success: packed(theme.playing),
                 selected: packed(theme.surface.blend(Theme::translucent(theme.accent, 0.30))),
                 playhead: packed(theme.playhead),
+                chords: theme.chord_palette.map(packed),
             };
             let mobile = glass_palette::GlassPalette::new(id == "glass-dark");
             assert_eq!(mobile, expected, "{id}");
+            for degree in 1..=7 {
+                for held in [false, true] {
+                    let desktop = packed(theme.chord_fill(degree, held));
+                    let fill = mobile.chord_fill(degree, held);
+                    // The mobile palette is rounded to bytes before blending.
+                    for shift in [0, 8, 16] {
+                        assert!(
+                            ((fill >> shift) & 255u32).abs_diff((desktop >> shift) & 255u32) <= 1,
+                            "{id} degree {degree} held {held}"
+                        );
+                    }
+                }
+            }
             for fill in [
                 mobile.background,
                 mobile.surface,

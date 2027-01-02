@@ -22,7 +22,7 @@ use super::{
     automation::AutomationEditor,
     automation_geometry, button,
     controls::history_controls,
-    harmony::harmony_lanes,
+    harmony::{HarmonyWindow, harmony_lanes},
     pointer_input::{Pointer, pointer_input, scrolling_input},
     transport::RulerGesture,
 };
@@ -105,6 +105,7 @@ pub(super) struct ArrangementState {
     hide_track_harmony: bool,
     pub(super) listen_chords: bool,
     pub(super) chord_sweep: bool,
+    pub(super) chord_press: Option<super::ruler_labels::ChordPress>,
     pub(super) automation: AutomationEditor,
     #[cfg(target_os = "android")]
     structure: structure::StructureLane,
@@ -1063,6 +1064,12 @@ impl PianoRoll {
         #[cfg(not(target_os = "android"))]
         let inputs: Option<Div> = None;
         let state = &self.arrangement;
+        let harmony_window = HarmonyWindow {
+            from: range.start,
+            to: range.end,
+            sounding: self.audio.sounding_chord(),
+            preview: state.chord_press.and_then(|press| press.preview),
+        };
         let plots = state
             .automation
             .plots(self.editor.as_mut().expect("open editor"));
@@ -1262,6 +1269,12 @@ impl PianoRoll {
                     )
                 }
             });
+        // The song strips may sit above the scroll view or inside it. Measure the
+        // actual timeline edge so a pinch can cross either layout without a jump.
+        #[cfg(target_os = "android")]
+        let timeline_top = Rc::new(std::cell::Cell::new(None));
+        #[cfg(target_os = "android")]
+        let ruler_top = timeline_top.clone();
         let ruler_lines = lines.clone();
         let ruler_spans = signatures.spans();
         let tempo = super::ruler_labels::TempoRow::new(
@@ -1279,6 +1292,8 @@ impl PianoRoll {
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, cx| {
+                        #[cfg(target_os = "android")]
+                        ruler_top.set(Some(area.origin.y));
                         paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
                         let bars = tempo.paint(window, cx, area);
                         super::ruler_labels::paint_bars(
@@ -1718,9 +1733,14 @@ impl PianoRoll {
                 match event.phase {
                     TouchPhase::Started => {
                         state.pinch = None;
-                        if !bounds.contains(&event.position) || !area.contains(&event.position) {
+                        let top = timeline_top.get().unwrap_or(bounds.origin.y);
+                        if !(area.origin.x..area.right()).contains(&event.position.x)
+                            || !(top..bounds.bottom()).contains(&event.position.y)
+                        {
                             return;
                         }
+                        state.chord_press = None;
+                        state.ruler_gesture = RulerGesture::default();
                         state.swipe = None;
                         state.clip_drag = None;
                         state.audio_drag = None;
@@ -2113,7 +2133,7 @@ impl PianoRoll {
                         .children(show_harmony.then(|| {
                             harmony_lanes(
                                 editor,
-                                (range.start, range.end),
+                                harmony_window,
                                 key_width,
                                 state.listen_chords,
                                 !harmony.keys.is_constant(),
@@ -2166,6 +2186,7 @@ impl PianoRoll {
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.release_audition();
                                     view.arrangement.chord_sweep = false;
+                                    view.arrangement.chord_press = None;
                                     if has_harmony {
                                         view.arrangement.hide_track_harmony = show_harmony;
                                     } else {
@@ -2386,7 +2407,7 @@ impl PianoRoll {
                     || {
                         harmony_lanes(
                             editor,
-                            (range.start, range.end),
+                            harmony_window,
                             key_width,
                             state.listen_chords,
                             true,

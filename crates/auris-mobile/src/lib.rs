@@ -91,6 +91,9 @@ mod attachment_feedback;
 mod gpui_agent;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/chord_style.rs"]
+mod chord_style;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 #[path = "../../auris-gpui/src/glass_palette.rs"]
 mod glass_palette;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

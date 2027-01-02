@@ -1,7 +1,7 @@
 use crate::gpui_roll::ui_language;
 use std::time::{Duration, Instant};
 
-use auris_session::prelude::TrackId;
+use auris_session::prelude::{Ticks, TrackId};
 
 use crate::{
     editor::{Editor, Result},
@@ -28,7 +28,7 @@ const AUDITION_TAIL: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq)]
 enum Sounding {
-    Chord(TrackId, Vec<u8>, Instant),
+    Chord(TrackId, Vec<u8>, Instant, Ticks),
     Note(TrackId, u8),
     Selection,
 }
@@ -61,6 +61,13 @@ pub(super) struct AudioState {
 }
 
 impl AudioState {
+    pub(super) fn sounding_chord(&self) -> Option<Ticks> {
+        match self.audition.as_ref()?.sounding.as_ref()? {
+            Sounding::Chord(_, _, _, tick) => Some(*tick),
+            _ => None,
+        }
+    }
+
     // Monitoring and short auditions can hold focus without running the transport.
     pub(super) fn set_playing(&mut self, running: bool) {
         if self.playing == running {
@@ -270,15 +277,31 @@ impl PianoRoll {
             .as_ref()
             .and_then(|a| a.sounding.as_ref())
         {
-            Some(Sounding::Chord(owner, notes, _)) if sweep && Some(*owner) == track => {
+            Some(Sounding::Chord(owner, notes, ..)) if sweep && Some(*owner) == track => {
                 Some(notes.as_slice())
             }
             _ => None,
         };
         match audition_for(sounding, &pitches) {
-            Action::Hold => return,
+            Action::Hold => {
+                // Equal voicings can belong to adjoining blocks. Move the highlight
+                // without striking the same notes again or extending the safety timer.
+                if let Some(Sounding::Chord(_, _, _, at)) = self
+                    .audio
+                    .audition
+                    .as_mut()
+                    .and_then(|a| a.sounding.as_mut())
+                    && *at != tick
+                {
+                    *at = tick;
+                    cx.notify();
+                }
+                return;
+            }
             Action::Silence => {
-                self.release_audition();
+                if self.release_audition() {
+                    cx.notify();
+                }
                 return;
             }
             Action::Strike => self.release_audition(),
@@ -296,7 +319,7 @@ impl PianoRoll {
             Ok(()) => {
                 let now = Instant::now();
                 self.audio.audition = Some(Audition {
-                    sounding: Some(Sounding::Chord(track, pitches, now)),
+                    sounding: Some(Sounding::Chord(track, pitches, now, tick)),
                     release_at: now
                         + if sweep {
                             Duration::from_secs(30)
@@ -313,7 +336,7 @@ impl PianoRoll {
 
     pub(super) fn end_chord_sweep(&mut self) {
         if let Some(Audition {
-            sounding: Some(Sounding::Chord(_, _, start)),
+            sounding: Some(Sounding::Chord(_, _, start, _)),
             release_at,
         }) = &mut self.audio.audition
         {
@@ -405,7 +428,7 @@ impl PianoRoll {
             && let Ok(editor) = &mut self.editor
         {
             match active {
-                Sounding::Chord(track, pitches, _) => editor.release_chord(*track, pitches),
+                Sounding::Chord(track, pitches, ..) => editor.release_chord(*track, pitches),
                 Sounding::Note(track, pitch) => editor.release_note(*track, *pitch),
                 Sounding::Selection => editor.release_selection(),
             }
