@@ -34,7 +34,10 @@ impl Bank {
             }
         }
         models.sort();
+        // Keep arbitrary text files available for manual selection, but never
+        // infer a dictionary from alphabetical order among unrelated documents.
         dictionaries.sort();
+        dictionaries.sort_by_cached_key(|path| dictionary_rank(path).unwrap_or(u8::MAX));
         entries.sort();
         let setup = if entries.len() > 1 {
             None
@@ -61,9 +64,11 @@ impl Bank {
                 .unwrap_or(&models[1]);
             manifest.vocoder = vocoder.clone();
             manifest.acoustic = models.iter().find(|p| *p != vocoder).unwrap().clone();
-            if !dictionaries.contains(&manifest.phonemes) {
-                manifest.phonemes = dictionaries[0].clone();
-            }
+            manifest.phonemes = dictionaries
+                .first()
+                .filter(|path| dictionary_rank(path).is_some())
+                .cloned()
+                .unwrap_or_default();
             Some(setup)
         };
 
@@ -76,9 +81,49 @@ impl Bank {
     }
 }
 
+fn dictionary_rank(path: &Path) -> Option<u8> {
+    match path.to_str()?.to_ascii_lowercase().as_str() {
+        "ja.phonemes" => Some(0),
+        name if name.ends_with(".phonemes") => Some(1),
+        "phonemes.txt" => Some(2),
+        "phones.txt" => Some(3),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_dictionary_selection_ignores_documents_and_preserves_manual_choices() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        for name in [
+            "voice.onnx",
+            "vocoder.onnx",
+            "LICENSE.txt",
+            "利用規約.txt",
+            "custom.txt",
+        ] {
+            fs::write(path.join(name), b"").unwrap();
+        }
+        let scan = || Bank::scan(path, Language::English).unwrap();
+        let bank = scan();
+        assert!(bank.setup.unwrap().manifest.phonemes.as_os_str().is_empty());
+        assert!(bank.dictionaries.contains(&PathBuf::from("custom.txt")));
+        for name in ["phones.txt", "phonemes.txt", "en.PHONEMES", "ja.phonemes"] {
+            fs::write(path.join(name), b"").unwrap();
+            assert_eq!(scan().setup.unwrap().manifest.phonemes, Path::new(name));
+        }
+        let mut setup = scan().setup.unwrap();
+        setup.manifest.phonemes = "custom.txt".into();
+        fs::write(&setup.path, serde_json::to_vec(&setup.manifest).unwrap()).unwrap();
+        assert_eq!(
+            scan().setup.unwrap().manifest.phonemes,
+            Path::new("custom.txt")
+        );
+    }
 
     #[test]
     fn a_broken_sibling_does_not_prevent_choosing_a_valid_entry() {
