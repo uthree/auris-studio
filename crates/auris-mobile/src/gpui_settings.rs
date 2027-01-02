@@ -122,6 +122,7 @@ impl PianoRoll {
             }
             Page::Agent if self.close_connection_overlay() => Some(Page::Agent),
             Page::Singing if self.singing_back() => Some(Page::Singing),
+            Page::Singing if self.leave_finder_settings() => None,
             Page::Singing | Page::Agent => Some(Page::General),
         };
         cx.notify();

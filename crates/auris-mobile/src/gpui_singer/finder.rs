@@ -12,6 +12,7 @@ pub(in crate::gpui_roll) mod plot;
 
 pub(super) struct Finder {
     pub(super) track: TrackId,
+    settings_open: bool,
     map: Option<Arc<VoiceMap>>,
     scan: Option<Arc<VoiceMapControl>>,
     measuring: Option<Arc<VoiceMapControl>>,
@@ -124,6 +125,7 @@ impl PianoRoll {
         let control = Arc::new(VoiceMapControl::default());
         self.singer.menu = Menu::Finder(Box::new(Finder {
             track,
+            settings_open: false,
             map: None,
             scan: Some(control.clone()),
             measuring: None,
@@ -168,6 +170,46 @@ impl PianoRoll {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(in crate::gpui_roll) fn leave_finder_settings(&mut self) -> bool {
+        self.finder()
+            .is_some_and(|f| std::mem::take(&mut f.settings_open))
+    }
+
+    fn settings_rescan_track(&self) -> Option<TrackId> {
+        let Menu::Finder(f) = &self.singer.menu else {
+            return None;
+        };
+        let editor = self.editor.as_ref().ok()?;
+        if self.singer.work.is_some()
+            || self.document_transfer.is_some()
+            || !f.settings_open
+            || editor.track() != f.track
+            || editor.session().is_recording()
+            || (self.panel != crate::gpui_roll::Panel::TimbreMap && !editor.is_singer())
+        {
+            return None;
+        }
+        Some(f.track)
+    }
+
+    pub(super) fn finder_rescan_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let track = self.settings_rescan_track()?;
+        Some(
+            button("settings-rescan", Key::VoiceMapRescan.get(ui_language()))
+                .min_h(px(44.))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    // Measuring voices can synthesize previews. Only do it on explicit request.
+                    if v.settings_rescan_track() == Some(track) {
+                        v.message = None;
+                        v.settings_page = None;
+                        v.open_voice_finder(track, true, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+        )
     }
 
     fn watch_voice_scan(&self, control: Arc<VoiceMapControl>, cx: &mut Context<Self>) {
@@ -513,7 +555,10 @@ impl PianoRoll {
             .and_then(|e| e.session().singer_melody_span(e.track()));
         let Some(f) = self.finder() else { return };
         match a {
-            SingingSettings => self.open_singing_settings(cx),
+            SingingSettings => {
+                f.settings_open = true;
+                self.open_singing_settings(cx);
+            }
             Target(axis, value) => f.targets[axis] = value,
             RangeSource(source) => {
                 if source == 2 {
