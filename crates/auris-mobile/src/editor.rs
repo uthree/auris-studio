@@ -2802,6 +2802,51 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn prism_session(&mut self, track: TrackId, revision: u64) -> Result<&mut Session> {
+        if self.track() != track
+            || self.session.revision() != revision
+            || self.current_instrument() != Some(auris_session::prism::PRISM_ID)
+        {
+            return Err(editor_text(EditorKey::BackgroundCommandChanged).into());
+        }
+        Ok(&mut self.session)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn monitor_prism(&mut self, visible: bool) {
+        let watch = visible && self.current_instrument() == Some(auris_session::prism::PRISM_ID);
+        self.session
+            .watch_synth_telemetry(watch.then(|| self.track()));
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_prism_matrix(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        edit: auris_session::prism::MatrixEdit,
+    ) -> Result<()> {
+        if self.track() == track {
+            self.session.edit_prism_matrix(track, revision, edit)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn move_prism_fx(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        if self.track() == track && self.session.revision() == revision {
+            self.session.move_prism_fx(track, from, to)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn design_sfx(
         &mut self,
         track: TrackId,
@@ -8672,6 +8717,177 @@ mod tests {
         editor.undo();
         assert_eq!(editor.session.project(), &before);
         assert_eq!(cutoff(&mut editor).1, original);
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_lfo_edits_persist_and_undo_individually() {
+        use auris_session::prism::{LfoEdit, MsegPreset, MsegShape, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let before = editor.session.prism_patch(track);
+        let mut expected = before.lfo_shapes;
+        expected[3] = MsegShape::preset(MsegPreset::Triangle);
+        editor
+            .session
+            .edit_prism_lfo(track, 3, LfoEdit::Preset(MsegPreset::Triangle))
+            .unwrap();
+        for remove in [false, true] {
+            assert!(
+                editor
+                    .session
+                    .edit_prism_lfo(
+                        track,
+                        3,
+                        LfoEdit::Point {
+                            x: 0.25,
+                            y: 0.85,
+                            remove
+                        }
+                    )
+                    .unwrap()
+            );
+        }
+        assert_eq!(editor.session.prism_patch(track).lfo_shapes, expected);
+        editor.undo();
+        let edited = editor.session.prism_patch(track);
+        assert_eq!(edited.lfo_shapes[3].points.len(), 4);
+        assert_eq!(edited.lfo_shapes[3].points[1].y, 0.85);
+        assert_eq!(edited.fx_order, before.fx_order);
+        editor.save().unwrap();
+        let opened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            opened.session.prism_patch(track).lfo_shapes,
+            edited.lfo_shapes
+        );
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_wave_edits_only_the_selected_frame_and_oscillator() {
+        use auris_session::prism::{CustomWaveTableData, FRAMES, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let rev = editor.session.revision();
+        let mut expected = CustomWaveTableData::from_factory(0);
+        expected.set_harmonic(FRAMES - 1, 15, 0.0);
+        editor
+            .prism_session(track, rev)
+            .unwrap()
+            .replace_prism_wavetable(track, 2, Some(expected.clone()))
+            .unwrap();
+        assert!(editor.prism_session(track, rev).is_err());
+        for amount in [0.35, 0.75, 1.0, 0.0] {
+            editor
+                .session
+                .step_prism_harmonic(track, 2, 0, FRAMES - 1, 15)
+                .unwrap();
+            expected.set_harmonic(FRAMES - 1, 15, amount);
+            let patch = editor.session.prism_patch(track);
+            assert!(patch.custom_tables[0].is_none() && patch.custom_tables[1].is_none());
+            assert_eq!(
+                patch.custom_tables[2].as_ref().unwrap().frames,
+                expected.frames
+            );
+        }
+        editor.undo();
+        assert_eq!(
+            editor.session.prism_patch(track).custom_tables[2]
+                .as_ref()
+                .unwrap()
+                .harmonic_at(FRAMES - 1, 15),
+            1.
+        );
+        editor.redo();
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            reopened.session.prism_patch(track).custom_tables[2]
+                .as_ref()
+                .unwrap()
+                .frames,
+            expected.frames
+        );
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_matrix_edits_are_revision_checked_and_undoable() {
+        use auris_session::prism::{MAX_MOD_ROUTES, MatrixEdit::*, ModSource, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let original = editor.session.prism_patch(track);
+        let i = original.modulations.len();
+        let stale = editor.session.revision();
+        for edit in [
+            Add,
+            Source(i),
+            Target(i),
+            Increase(i),
+            Polarity(i),
+            Auxiliary(i),
+            Bypass(i),
+        ] {
+            editor
+                .edit_prism_matrix(track, editor.session.revision(), edit)
+                .unwrap();
+        }
+        editor.edit_prism_matrix(track, stale, Remove(i)).unwrap();
+        let patch = editor.session.prism_patch(track);
+        let route = &patch.modulations[i];
+        assert_ne!(route.source, ModSource::Lfo1);
+        assert_eq!(route.target, "filter1_resonance");
+        assert!((route.amount - 0.45).abs() < 0.0001);
+        assert!(route.bypass);
+        assert_eq!(route.aux_source, Some(ModSource::ModWheel));
+        assert_eq!(patch.fx_order, original.fx_order);
+        editor
+            .edit_prism_matrix(track, editor.session.revision(), Remove(i))
+            .unwrap();
+        assert_eq!(editor.session.prism_patch(track).modulations.len(), i);
+        editor.undo();
+        assert_eq!(editor.session.prism_patch(track).modulations.len(), i + 1);
+        for _ in i..=MAX_MOD_ROUTES {
+            editor
+                .edit_prism_matrix(track, editor.session.revision(), Add)
+                .unwrap();
+        }
+        assert_eq!(
+            editor.session.prism_patch(track).modulations.len(),
+            MAX_MOD_ROUTES
+        );
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_rack_swaps_once_and_ignores_stale_taps() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor
+            .set_instrument(auris_session::prism::PRISM_ID)
+            .unwrap();
+        let track = editor.track();
+        let revision = editor.session.revision();
+        let original = editor.session.prism_patch(track).fx_order;
+        let mut expected = original;
+        expected.swap(0, 1);
+        editor.move_prism_fx(track, revision, 0, 1).unwrap();
+        editor.move_prism_fx(track, revision, 0, 1).unwrap();
+        assert_eq!(editor.session.prism_patch(track).fx_order, expected);
+        editor.undo();
+        assert_eq!(editor.session.prism_patch(track).fx_order, original);
+        editor.redo();
+        assert_eq!(editor.session.prism_patch(track).fx_order, expected);
     }
 
     #[test]

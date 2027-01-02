@@ -119,7 +119,10 @@ pub mod plugin_editor;
 pub mod plugin_window;
 pub(crate) mod preference_form;
 mod preset_picker;
+mod prism_graphs;
+mod prism_lfo;
 pub(crate) mod prism_ui;
+mod prism_wave;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop uses it for AI Workshop candidate audition.
 #[allow(dead_code)]
 pub(crate) mod preview_player;

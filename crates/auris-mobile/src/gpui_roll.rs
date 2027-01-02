@@ -209,18 +209,28 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "gpui_lfo.rs"]
+mod lfo;
 #[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
 mod motion;
 #[path = "gpui_motion.rs"]
 mod motion_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
 mod numbers;
+#[path = "gpui_osc.rs"]
+mod osc;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
 mod preview_timeline;
+#[path = "../../auris-gpui/src/ui/prism_graphs.rs"]
+mod prism_graphs;
+#[path = "../../auris-gpui/src/ui/prism_lfo.rs"]
+mod prism_lfo;
+#[path = "../../auris-gpui/src/ui/prism_wave.rs"]
+mod prism_wave;
 #[path = "gpui_problems.rs"]
 mod problems;
 #[path = "../../auris-gpui/src/ui/problems_ui.rs"]
@@ -519,6 +529,12 @@ pub(super) struct PianoRoll {
     timbre_categories: timbre_finder::TimbreCategories,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
+    prism_lfo: lfo::View,
+    prism_osc: usize,
+    prism_section: osc::Section,
+    prism_frame: usize,
+    prism_binding: Option<controls::Binding>,
+    prism_page: Option<(auris_session::prelude::TrackId, controls::PrismPage)>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     #[cfg(target_os = "android")]
@@ -992,6 +1008,12 @@ impl PianoRoll {
             split_clips_active: false,
             #[cfg(target_os = "android")]
             signal_flow: None,
+            prism_lfo: Default::default(),
+            prism_osc: 0,
+            prism_section: osc::Section::Osc(0),
+            prism_frame: 0,
+            prism_binding: None,
+            prism_page: None,
             master_mixer: false,
             effect_in_editor: None,
             #[cfg(target_os = "android")]
@@ -1388,7 +1410,7 @@ impl Render for PianoRoll {
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
-            let visible = self.panel == Panel::EffectParameters && self.audio.active();
+            let visible = self.audio.active();
             #[cfg(target_os = "android")]
             let visible = visible
                 && !self.startup_open
@@ -1397,7 +1419,11 @@ impl Render for PianoRoll {
                 && !self.workshop.open
                 && self.settings_page.is_none()
                 && self.document_transfer.is_none();
-            editor.monitor_effect(self.effect_in_editor.filter(|_| visible));
+            editor.monitor_effect(
+                self.effect_in_editor
+                    .filter(|_| visible && self.panel == Panel::EffectParameters),
+            );
+            editor.monitor_prism(visible && self.panel == Panel::Parameters);
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);

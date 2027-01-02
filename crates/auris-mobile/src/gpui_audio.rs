@@ -575,7 +575,11 @@ impl PianoRoll {
             cx.notify();
         }
         // Input monitoring and live MIDI can change peaks with a stationary playhead.
+        // A held MIDI or audition note changes Prism even with the transport stopped.
         let mut repaint = self.panel == Panel::Mixer
+            || (self.panel == Panel::Parameters
+                && editor.current_instrument() == Some(auris_session::prism::PRISM_ID)
+                && editor.session().has_synth_telemetry(editor.track()))
             || editor.effect_monitor.watching()
             || (self.panel == Panel::Tracks && !self.arrangement.track_list);
         #[cfg(target_os = "android")]

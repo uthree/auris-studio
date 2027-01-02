@@ -650,6 +650,24 @@ impl Session {
         track: TrackId,
         extra: serde_json::Value,
     ) -> Result<bool, SessionError> {
+        self.replace_instrument_extra(track, extra, Self::record_repeating)
+    }
+
+    /// Record an individual button press separately from continuous patch adjustments.
+    pub(crate) fn set_discrete_instrument_extra(
+        &mut self,
+        track: TrackId,
+        extra: serde_json::Value,
+    ) -> Result<bool, SessionError> {
+        self.replace_instrument_extra(track, extra, Self::record)
+    }
+
+    fn replace_instrument_extra(
+        &mut self,
+        track: TrackId,
+        extra: serde_json::Value,
+        record: fn(&mut Self, Edit),
+    ) -> Result<bool, SessionError> {
         let index = self.require_track(track)?;
         let (instrument_id, unchanged) = {
             let Some(inner) = self.project.tracks[index].kind.as_instrument() else {
@@ -667,7 +685,7 @@ impl Session {
         if unchanged {
             return Ok(false);
         }
-        self.record_repeating(Edit::SetPluginState);
+        record(self, Edit::SetPluginState);
         if let Some(inner) = self.project.tracks[index].kind.as_instrument_mut() {
             inner.instrument_state.extra = extra.clone();
         }
