@@ -291,6 +291,23 @@ fn read_notices<'a>(
     project: &Path,
     entries: impl Iterator<Item = &'a Path>,
 ) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    read_folders(project, entries.filter_map(Path::parent))
+}
+
+/// Read bounded plain-text terms and credits from a user-selected offline voice
+/// folder before registration. Run on a worker. Missing previews do not imply
+/// permission to use or redistribute the bank.
+pub fn voice_folder_notices(folder: &Path) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    if folder.file_name().is_none() {
+        return Default::default();
+    }
+    read_folders(folder, std::iter::once(folder))
+}
+
+fn read_folders<'a>(
+    project: &Path,
+    roots: impl Iterator<Item = &'a Path>,
+) -> std::collections::BTreeMap<PathBuf, Option<String>> {
     if !fs::symlink_metadata(project).is_ok_and(|m| m.is_dir() && !redirected(&m)) {
         return Default::default();
     }
@@ -298,10 +315,7 @@ fn read_notices<'a>(
     let mut remaining = 1024 * 1024;
     let mut visited = HashSet::new();
     let mut budget = 4096;
-    for entry in entries {
-        let Some(root) = entry.parent() else {
-            continue;
-        };
+    for root in roots {
         if !visited.insert(root)
             || root
                 .ancestors()
@@ -427,4 +441,31 @@ fn file_error(path: &Path, source: io::Error) -> SessionError {
 
 fn invalid_tree(path: &Path, message: &str) -> SessionError {
     file_error(path, io::Error::new(ErrorKind::InvalidData, message))
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn voice_folder_notices_work_before_registration_and_stay_inside_the_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("voice");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(temp.path().join("LICENSE"), "outside").unwrap();
+        fs::write(root.join("docs/利用規約.txt"), "規約\r\n本文").unwrap();
+        fs::write(root.join("CREDITS.md"), "credit").unwrap();
+        fs::write(root.join("README.txt"), vec![b'a'; 256 * 1024 + 1]).unwrap();
+        fs::write(root.join("model.onnx"), "ignored").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(temp.path(), root.join("linked")).unwrap();
+        let docs = voice_folder_notices(&root);
+        assert_eq!(docs.len(), 3);
+        assert_eq!(
+            docs[Path::new("docs/利用規約.txt")].as_deref(),
+            Some("規約\n本文")
+        );
+        assert_eq!(docs[Path::new("CREDITS.md")].as_deref(), Some("credit"));
+        assert_eq!(docs[Path::new("README.txt")], None);
+    }
 }

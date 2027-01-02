@@ -1,4 +1,4 @@
-//! Shared, read-only VOICEVOX policy viewer. Remote text is never interpreted as markup.
+//! Shared, read-only voice terms and credits. Remote text is never interpreted as markup.
 #[cfg(target_os = "android")]
 use crate::gpui;
 use auris_i18n::{Key, Language};
@@ -219,6 +219,140 @@ impl Policy {
     }
 }
 
+/// A folder chosen in the setup UI. An outstanding read belongs to one
+/// expansion of this folder, even if the same folder is selected again.
+pub(crate) struct BankDocuments {
+    folder: std::path::PathBuf,
+    request: Option<Arc<()>>,
+    notice: Option<Notice>,
+}
+
+impl BankDocuments {
+    pub(crate) fn new(folder: std::path::PathBuf) -> Self {
+        Self {
+            folder,
+            request: None,
+            notice: None,
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn matches(&self, path: &std::path::Path) -> bool {
+        self.folder == path
+    }
+
+    fn complete(&mut self, request: &Arc<()>, notice: Notice) {
+        if self
+            .request
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, request))
+        {
+            self.notice = Some(notice);
+        }
+    }
+
+    pub(crate) fn panel<T: 'static>(
+        &self,
+        lang: Language,
+        current: fn(&mut T) -> Option<&mut Self>,
+        cx: &Context<T>,
+    ) -> Div {
+        let open = self.request.is_some();
+        let toggle = div().id("bank-documents");
+        #[cfg(all(test, not(target_os = "android")))]
+        let toggle = toggle.debug_selector(|| "bank-documents".into());
+        let toggle = toggle
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .min_h(px(if cfg!(target_os = "android") {
+                48.
+            } else {
+                28.
+            }))
+            .child(format!(
+                "{} {}",
+                if open { "[-]" } else { "[+]" },
+                Key::SingerDocuments.get(lang)
+            ))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let Some(bank) = current(view) else {
+                    return;
+                };
+                bank.notice = None;
+                if bank.request.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                let request = Arc::new(());
+                bank.request = Some(request.clone());
+                let folder = bank.folder.clone();
+                cx.notify();
+                cx.spawn(async move |view, cx| {
+                    let notice = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let docs = auris_session::voice_folder_notices(&folder);
+                            let text = if docs.is_empty() {
+                                Key::MobileZipMissing.get(lang).to_owned()
+                            } else {
+                                docs.into_iter()
+                                    .map(|(path, text)| {
+                                        format!(
+                                            "{}\n\n{}",
+                                            path.display(),
+                                            text.unwrap_or_else(|| Key::MobileZipUnreadable
+                                                .get(lang)
+                                                .into())
+                                                .trim_end_matches(['\r', '\n'])
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n")
+                            };
+                            Notice::new(text)
+                        })
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        if let Some(bank) = current(view) {
+                            bank.complete(&request, notice);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }));
+        let panel = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .child(toggle);
+        if !open {
+            return panel;
+        }
+        let Some(notice) = &self.notice else {
+            return panel.child(Key::VoiceSetupChecking.get(lang));
+        };
+        panel.child(
+            div()
+                .id("bank-document-text")
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .children(notice.actions(lang))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_normal()
+                        .child(notice.text.clone()),
+                ),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +412,44 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(cx.opened_url().as_deref(), Some(url));
+    }
+    #[test]
+    fn old_voice_documents_cannot_replace_a_reopened_folder() {
+        let mut bank = BankDocuments::new("bank".into());
+        let old = Arc::new(());
+        let new = Arc::new(());
+        bank.request = Some(new.clone());
+        bank.complete(&new, Notice::new("current".into()));
+        bank.complete(&old, Notice::new("stale".into()));
+        assert_eq!(bank.notice.unwrap().text, "current");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[gpui::test]
+    fn voice_documents_read_only_on_open_and_refresh_when_reopened(cx: &mut gpui::TestAppContext) {
+        struct Viewer(BankDocuments);
+        impl gpui::Render for Viewer {
+            fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.panel(Language::Japanese, |v| Some(&mut v.0), cx)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (viewer, cx) =
+            cx.add_window_view(|_, _| Viewer(BankDocuments::new(dir.path().to_owned())));
+        cx.run_until_parked();
+        for contents in ["first", "second"] {
+            std::fs::write(dir.path().join("LICENSE.txt"), contents).unwrap();
+            crate::harness::click("bank-documents", cx);
+            cx.run_until_parked();
+            viewer.read_with(cx, |v, _| {
+                assert_eq!(
+                    v.0.notice.as_ref().unwrap().text,
+                    format!("LICENSE.txt\n\n{contents}")
+                )
+            });
+            crate::harness::click("bank-documents", cx);
+            cx.run_until_parked();
+            viewer.read_with(cx, |v, _| assert!(v.0.notice.is_none()));
+        }
     }
 }
