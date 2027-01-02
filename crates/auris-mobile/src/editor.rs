@@ -4007,6 +4007,11 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn set_autosave(&mut self, enabled: bool) {
+        self.session.set_autosave(enabled);
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn autosave_job(
         &mut self,
     ) -> std::result::Result<Option<auris_session::AutosaveJob>, auris_session::SessionError> {
